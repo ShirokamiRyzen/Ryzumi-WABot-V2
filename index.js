@@ -1,4 +1,4 @@
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } from 'baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestWaWebVersion, Browsers } from 'baileys';
 import chalk from 'chalk';
 import pino from 'pino';
 import config from './config.js';
@@ -93,15 +93,19 @@ async function connectToWhatsApp() {
         }
     }
 
-    // Fetch and use the latest WhatsApp Web version from Baileys
-    const { version: waVersion, isLatest } = await fetchLatestBaileysVersion().catch(err => {
-        console.error('Failed to fetch latest Baileys version:', err);
-        return { version: undefined, isLatest: false };
+    // Fetch and use the latest live WhatsApp Web version to avoid 405 errors
+    const { version: waVersion, isLatest, error: versionError } = await fetchLatestWaWebVersion().catch(err => {
+        console.error('Failed to fetch latest WhatsApp Web version:', err);
+        return { version: undefined, isLatest: false, error: err };
     });
+
+    if (versionError) {
+        console.warn(chalk.yellow(`Failed to fetch latest WhatsApp Web version, using fallback: ${versionError.message || versionError}`));
+    }
 
     if (waVersion) {
         const verStr = waVersion.join('.');
-        console.log(chalk.cyan(`Using WhatsApp Web version: v${verStr} (${isLatest ? 'latest' : 'not latest'})`));
+        console.log(chalk.cyan(`Using WhatsApp Web version: v${verStr} (${isLatest ? 'latest' : 'fallback'})`));
     }
 
     // Konfigurasi Session
