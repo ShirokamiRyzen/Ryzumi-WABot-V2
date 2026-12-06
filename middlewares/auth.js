@@ -1,14 +1,14 @@
+import { areJidsSameUser, isJidGroup, isJidStatusBroadcast, jidNormalizedUser } from 'baileys';
 import User from '../databases/orm/User.js';
 import Group from '../databases/orm/Group.js';
 import Setting from '../databases/orm/Setting.js';
-
 import config from '../config.js';
-import { resolveLidToJid } from '../libs/lid-resolver.js';
+import { resolveLidToJid, resolveLidToJidAsync } from '../libs/lid-resolver.js';
 import { getGroupMetadata, setGroupMetadata } from '../libs/groupCache.js';
 
 export const processAuth = async (sock, msgData) => {
     // Jangan simpan grup atau status broadcast ke tabel User
-    if (msgData.senderJid.endsWith('@g.us') || msgData.senderJid === 'status@broadcast') {
+    if (isJidGroup(msgData.senderJid) || isJidStatusBroadcast(msgData.senderJid)) {
         const [setting] = await Setting.findOrCreate({
             where: { id: 1 },
             defaults: { is_public: true, is_register: true, is_gconly: false, is_autogpt: false, is_anticall: false }
@@ -30,21 +30,8 @@ export const processAuth = async (sock, msgData) => {
         };
     }
 
-    // Resolusi LID ke JID secara asinkron menggunakan lidMapping Baileys sebelum load User
-    if (msgData.senderJid && msgData.senderJid.endsWith('@lid') && sock?.signalRepository?.lidMapping) {
-        try {
-            const pn = await sock.signalRepository.lidMapping.getPNForLID(msgData.senderJid);
-            if (pn) {
-                const resolvedJid = pn.split(':')[0].split('@')[0] + '@s.whatsapp.net';
-                const lidNumber = msgData.senderJid.split('@')[0];
-                const { lidCache } = await import('../libs/lid-resolver.js');
-                lidCache.set(lidNumber, resolvedJid);
-                msgData.senderJid = resolvedJid;
-            }
-        } catch (err) {
-            console.error('[Auth LID Resolver] Gagal resolve LID secara async:', err.message);
-        }
-    }
+    // Resolusi LID ke JID secara asinkron menggunakan API resmi Baileys lidMapping sebelum load User
+    msgData.senderJid = await resolveLidToJidAsync(msgData.senderJid, sock);
 
     const [user] = await User.findOrCreate({
         where: { jid: msgData.senderJid },
@@ -59,11 +46,10 @@ export const processAuth = async (sock, msgData) => {
     }
 
     const ownerJid = config.OWNER_NUMBER.includes('@') ? config.OWNER_NUMBER : `${config.OWNER_NUMBER}@s.whatsapp.net`;
-    const botJid = sock.user?.id?.split(':')[0].split('@')[0] + '@s.whatsapp.net';
+    const botJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : '';
 
-    // Bandingkan JID yang sudah di-resolve (senderJid)
-    const isOwner = (msgData.senderJid.split(':')[0].split('@')[0] === ownerJid.split(':')[0].split('@')[0]) ||
-        (msgData.senderJid.split(':')[0].split('@')[0] === botJid.split(':')[0].split('@')[0]) ||
+    const isOwner = areJidsSameUser(msgData.senderJid, ownerJid) ||
+        (botJid && areJidsSameUser(msgData.senderJid, botJid)) ||
         msgData.fromMe;
 
     user.isOwner = isOwner;
@@ -71,26 +57,22 @@ export const processAuth = async (sock, msgData) => {
     let group = null;
     if (msgData.isGroup) {
         let metadata = getGroupMetadata(msgData.remoteJid);
-
-        // Jika tidak ada di cache, coba ambil dari database dulu sebagai cadangan (biar cepet)
-        let dbGroup = await Group.findOne({ where: { jid: msgData.remoteJid } });
+        const dbGroup = await Group.findOne({ where: { jid: msgData.remoteJid } });
 
         if (!metadata) {
             try {
-                // Tambahkan timeout yang lebih singkat agar tidak membuat user menunggu lama
                 const timeout = (ms) => new Promise((_, reject) => setTimeout(() => reject(new Error('Fetch timeout')), ms));
                 metadata = await Promise.race([
                     sock.groupMetadata(msgData.remoteJid),
-                    timeout(2000) // 2 detik saja, lebih dari itu kelamaan
+                    timeout(2000)
                 ]);
 
                 setGroupMetadata(msgData.remoteJid, metadata);
-            } catch (err) {
-                // Jika gagal fetch metadata (timeout/error), gunakan data dari DB atau dummy
+            } catch {
                 metadata = {
                     id: msgData.remoteJid,
                     subject: dbGroup?.name || 'Unknown Group',
-                    participants: [] // Fitur admin mungkin tidak jalan di command pertama jika ini terjadi
+                    participants: []
                 };
             }
         }
@@ -106,25 +88,19 @@ export const processAuth = async (sock, msgData) => {
             await group.update({ name: metadata.subject });
         }
 
-        // Fungsi pembantu untuk normalisasi JID ke format nomor murni
-        const jidToNum = (jid) => jid?.split('@')[0].split(':')[0];
-        const normalizedSender = jidToNum(msgData.senderJid);
-        const normalizedBot = jidToNum(botJid);
-
-        // Ambil ID mentah untuk perbandingan cadangan
         const botId = sock.user?.id;
         const botLid = sock.user?.lid;
 
         const participant = metadata.participants.find(p =>
-            p.id === msgData.senderJid ||
-            jidToNum(resolveLidToJid(p.id, sock)) === normalizedSender
+            areJidsSameUser(p.id, msgData.senderJid) ||
+            areJidsSameUser(resolveLidToJid(p.id, sock), msgData.senderJid)
         );
         msgData.isAdmin = participant?.admin !== null && participant?.admin !== undefined;
 
         const botParticipant = metadata.participants.find(p =>
-            p.id === botId ||
-            p.id === botLid ||
-            jidToNum(resolveLidToJid(p.id, sock)) === normalizedBot
+            (botId && areJidsSameUser(p.id, botId)) ||
+            (botLid && areJidsSameUser(p.id, botLid)) ||
+            (botJid && areJidsSameUser(resolveLidToJid(p.id, sock), botJid))
         );
         msgData.isBotAdmin = botParticipant?.admin !== null && botParticipant?.admin !== undefined;
     }
@@ -136,5 +112,3 @@ export const processAuth = async (sock, msgData) => {
 
     return { user, group, setting };
 };
-
-

@@ -4,7 +4,7 @@ import crypto, { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sharp from 'sharp';
-import { proto, prepareWAMessageMedia, downloadContentFromMessage } from 'baileys';
+import { proto, prepareWAMessageMedia, downloadContentFromMessage, toBuffer } from 'baileys';
 import { imageToWebp, videoToWebp, writeExif, formatStickerAuthor } from '../../libs/sticker/sticker.js';
 
 const execFileAsync = promisify(execFile);
@@ -104,11 +104,7 @@ async function downloadMessageBuffer(targetMsg, targetType) {
         mediaType === 'sticker' ? 'image' : mediaType
     );
 
-    const chunks = [];
-    for await (const chunk of stream) {
-        chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
+    return await toBuffer(stream);
 }
 
 async function visualToStickerBuffer(buffer, mime, type, exifData) {

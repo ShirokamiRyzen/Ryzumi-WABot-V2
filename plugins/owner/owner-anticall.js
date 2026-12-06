@@ -1,6 +1,7 @@
+import { isJidGroup, isLidUser, isPnUser, jidDecode, jidNormalizedUser } from 'baileys';
 import Setting from '../../databases/orm/Setting.js';
 import config from '../../config.js';
-import { resolveLidToJid, lidCache } from '../../libs/lid-resolver.js';
+import { resolveLidToJidAsync, registerLidPnMapping } from '../../libs/lid-resolver.js';
 import groupCache from '../../libs/groupCache.js';
 
 // Cache untuk deduplikasi event call agar tidak diproses berulang-ulang
@@ -19,104 +20,80 @@ async function resolveCallerIdentity(rawJid, sock, call) {
         if (clean) phoneJid = `${clean}@s.whatsapp.net`;
     }
 
-    if (rawJid?.endsWith('@s.whatsapp.net')) {
-        phoneJid = phoneJid || rawJid;
-    } else if (rawJid?.endsWith('@lid')) {
-        lidJid = rawJid;
+    if (isPnUser(rawJid)) {
+        phoneJid = phoneJid || jidNormalizedUser(rawJid);
+    } else if (isLidUser(rawJid)) {
+        lidJid = jidNormalizedUser(rawJid);
     }
 
-    if (call?.chatId?.endsWith('@s.whatsapp.net')) {
-        phoneJid = phoneJid || call.chatId;
-    } else if (call?.chatId?.endsWith('@lid')) {
-        lidJid = lidJid || call.chatId;
+    if (isPnUser(call?.chatId)) {
+        phoneJid = phoneJid || jidNormalizedUser(call.chatId);
+    } else if (isLidUser(call?.chatId)) {
+        lidJid = lidJid || jidNormalizedUser(call.chatId);
     }
 
-    const lidNumber = lidJid ? lidJid.split('@')[0] : null;
+    const lidNumber = lidJid ? jidDecode(lidJid)?.user : null;
 
-    // 2. Cek memori lidCache & reverse mapping session Baileys
+    // 2. Cek cache lokal & API resmi Baileys signalRepository lidMapping
     if (lidJid && !phoneJid) {
-        const resolved = resolveLidToJid(lidJid, sock);
-        if (resolved && resolved.endsWith('@s.whatsapp.net')) {
-            phoneJid = resolved;
+        const resolved = await resolveLidToJidAsync(lidJid, sock);
+        if (isPnUser(resolved)) {
+            phoneJid = jidNormalizedUser(resolved);
         }
     }
 
-    // 3. Cek Baileys signalRepository lidMapping
-    if (lidJid && !phoneJid && sock?.signalRepository?.lidMapping) {
-        try {
-            const pn = await sock.signalRepository.lidMapping.getPNForLID(lidJid);
-            if (pn) {
-                const cleanPn = pn.split(':')[0].split('@')[0];
-                phoneJid = `${cleanPn}@s.whatsapp.net`;
-            }
-        } catch (e) {}
-    }
-
-    // 4. Cari dari seluruh metadata grup yang diikuti bot
+    // 3. Cari dari seluruh metadata grup yang diikuti bot
     if (lidJid && !phoneJid) {
-        for (const [_, metadata] of groupCache) {
+        for (const [, metadata] of groupCache) {
             if (!metadata?.participants) continue;
-            const match = metadata.participants.find(p => 
-                p.lid === lidJid || 
-                p.id === lidJid || 
-                (lidNumber && p.lid && p.lid.split('@')[0] === lidNumber)
+            const match = metadata.participants.find(p =>
+                p.lid === lidJid ||
+                p.id === lidJid ||
+                (lidNumber && p.lid && jidDecode(p.lid)?.user === lidNumber)
             );
-            if (match && match.id && match.id.endsWith('@s.whatsapp.net')) {
-                phoneJid = match.id;
+            if (match?.id && isPnUser(match.id)) {
+                phoneJid = jidNormalizedUser(match.id);
                 break;
             }
         }
     }
 
-    // 5. Daftarkan mapping ke memory cache agar Baileys mengenali nomor ini
+    // 4. Daftarkan mapping melalui API resmi Baileys storeLIDPNMappings
     if (phoneJid && lidJid) {
-        const pnUser = phoneJid.split('@')[0].split(':')[0];
-        const lidUser = lidJid.split('@')[0].split(':')[0];
-        lidCache.set(lidUser, phoneJid);
-        if (sock?.signalRepository?.lidMapping) {
-            try {
-                sock.signalRepository.lidMapping.mappingCache.set(`lid:${lidUser}`, pnUser);
-                sock.signalRepository.lidMapping.mappingCache.set(`pn:${pnUser}`, lidUser);
-            } catch (e) {}
-        }
+        await registerLidPnMapping(sock, lidJid, phoneJid);
     }
 
     return { phoneJid, lidJid, rawJid };
 }
 
 /**
- * Memblokir nomor pengguna secara tuntas (baik JID maupun LID)
+ * Memblokir nomor pengguna menggunakan updateBlockStatus resmi Baileys
  */
 async function executeBlock(sock, { phoneJid, lidJid, rawJid }) {
-    const pnUser = phoneJid ? phoneJid.split('@')[0].split(':')[0] : null;
-    const lidUser = lidJid ? lidJid.split('@')[0].split(':')[0] : null;
-
-    if (pnUser && lidUser && sock?.signalRepository?.lidMapping) {
-        try {
-            sock.signalRepository.lidMapping.mappingCache.set(`lid:${lidUser}`, pnUser);
-            sock.signalRepository.lidMapping.mappingCache.set(`pn:${pnUser}`, lidUser);
-        } catch (e) {}
+    if (phoneJid && lidJid) {
+        await registerLidPnMapping(sock, lidJid, phoneJid);
     }
 
-    const targets = [phoneJid, lidJid, rawJid].filter(Boolean);
+    const targets = [...new Set([phoneJid, lidJid, rawJid].filter(Boolean))];
     let isBlocked = false;
 
-    // 1. Coba updateBlockStatus standar Baileys
+    // 1. Gunakan updateBlockStatus standar Baileys v7.1.0 (sudah mendukung LID + pn_jid)
     for (const target of targets) {
         try {
             await sock.updateBlockStatus(target, 'block');
             isBlocked = true;
-        } catch (err) {
-            // Lanjut ke fallback raw query jika Baileys internal mapping gagal
+            break;
+        } catch {
+            // Coba target berikutnya atau fallback jika mapping belum tersedia
         }
     }
 
-    // 2. Fallback kirim stanza IQ Blocklist langsung ke server WhatsApp
+    // 2. Fallback IQ blocklist jika LID belum punya mapping PN di Baileys
     if (!isBlocked) {
         for (const target of targets) {
             try {
                 const itemAttrs = { action: 'block', jid: target };
-                if (target.endsWith('@lid') && phoneJid) {
+                if (isLidUser(target) && phoneJid) {
                     itemAttrs.pn_jid = phoneJid;
                 }
                 await sock.query({
@@ -126,15 +103,11 @@ async function executeBlock(sock, { phoneJid, lidJid, rawJid }) {
                         to: 's.whatsapp.net',
                         type: 'set'
                     },
-                    content: [
-                        {
-                            tag: 'item',
-                            attrs: itemAttrs
-                        }
-                    ]
+                    content: [{ tag: 'item', attrs: itemAttrs }]
                 });
                 isBlocked = true;
-            } catch (err) {
+                break;
+            } catch {
                 // Abaikan
             }
         }
@@ -149,7 +122,7 @@ export default {
     description: 'Mengatur fitur proteksi Anti-Call dan auto-block penelpon ke chat pribadi bot.',
     isOwner: true,
 
-    async execute(sock, m, msgData, user, group, plugins) {
+    async execute(sock, m, msgData) {
         const [setting] = await Setting.findOrCreate({
             where: { id: 1 },
             defaults: { is_public: true, is_register: true, is_gconly: false, is_autogpt: false, is_anticall: false }
@@ -200,25 +173,20 @@ export default {
             const botLidNum = cleanNum(sock.user?.lid);
 
             for (const call of calls) {
-                // Hanya proses status 'offer' (panggilan baru masuk)
                 if (call.status !== 'offer') continue;
 
-                // Deduplikasi event
                 if (processedCalls.has(call.id)) continue;
                 processedCalls.add(call.id);
                 setTimeout(() => processedCalls.delete(call.id), 60000);
 
-                // Abaikan panggilan grup
-                if (call.isGroup || call.from?.endsWith('@g.us') || call.chatId?.endsWith('@g.us')) continue;
+                if (call.isGroup || isJidGroup(call.from) || isJidGroup(call.chatId)) continue;
 
-                // Resolusi JID nomor telepon & LID secara lengkap
                 const { phoneJid, lidJid, rawJid } = await resolveCallerIdentity(call.from, sock, call);
 
                 const callerPhoneNum = cleanNum(phoneJid);
                 const callerLidNum = cleanNum(lidJid);
                 const rawFromNum = cleanNum(rawJid);
 
-                // Pengecualian: Nomor Owner dan Nomor Bot itu sendiri
                 const isExempt = call.fromMe ||
                     ownerNums.some(n => n && (n === callerPhoneNum || n === rawFromNum)) ||
                     botNum === callerPhoneNum ||
@@ -229,7 +197,6 @@ export default {
 
                 const callType = call.isVideo ? 'Video Call' : 'Panggilan Suara';
 
-                // 1. Tolak Panggilan Seketika (Reject Call)
                 try {
                     await sock.rejectCall(call.id, call.from);
                     if (call.chatId && call.chatId !== call.from) {
@@ -239,13 +206,11 @@ export default {
                     console.error('[Anti-Call] Gagal reject call:', err.message);
                 }
 
-                // 2. Blokir Nomor Penelpon Secara Tuntas (Tanpa kirim chat apapun)
                 await executeBlock(sock, { phoneJid, lidJid, rawJid });
 
                 const displayNum = callerPhoneNum ? `+${callerPhoneNum}` : (callerLidNum ? `LID:${callerLidNum}` : (call.from || 'Unknown'));
                 console.log(`[Anti-Call] 🚫 Berhasil menolak & memblokir penelpon: ${displayNum} (${callType})`);
 
-                // 3. Kirim notifikasi ringkas ke Owner
                 try {
                     const ownerTarget = config.OWNER_NUMBER.includes('@') ? config.OWNER_NUMBER : `${config.OWNER_NUMBER}@s.whatsapp.net`;
                     const mentionJids = phoneJid ? [phoneJid] : [];
@@ -258,7 +223,7 @@ export default {
                             `_Panggilan langsung di-reject dan diblokir._`,
                         mentions: mentionJids
                     });
-                } catch (err) {
+                } catch {
                     // Abaikan jika notifikasi owner gagal
                 }
             }

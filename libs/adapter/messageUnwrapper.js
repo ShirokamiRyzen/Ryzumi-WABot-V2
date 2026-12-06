@@ -1,37 +1,13 @@
+import { normalizeMessageContent, getContentType } from 'baileys';
+
 export const unwrapMessage = (msg) => {
     if (!msg) return {};
-    let unwrapped = msg;
-    const wrappers = [
-        'ephemeralMessage',
-        'viewOnceMessage',
-        'viewOnceMessageV2',
-        'viewOnceMessageV2Extension',
-        'documentWithCaptionMessage',
-        'editedMessage'
-    ];
-
-    let depth = 0;
-    while (unwrapped && depth < 10) {
-        const wrapperKey = wrappers.find(key => unwrapped[key]?.message);
-        if (!wrapperKey) break;
-        unwrapped = unwrapped[wrapperKey].message;
-        depth++;
-    }
-
-    return unwrapped || {};
+    return normalizeMessageContent(msg) || {};
 };
 
 export const getMessageType = (msg) => {
     if (!msg) return '';
-    const keys = Object.keys(msg);
-    if (keys.length === 0) return '';
-    
-    // Abaikan semua key metadata Baileys/WhatsApp dan cari tipe pesan utamanya
-    const ignoreKeys = ['senderKeyDistributionMessage', 'messageContextInfo'];
-    const validKeys = keys.filter(k => !ignoreKeys.includes(k));
-    
-    // Jika ada key valid, kembalikan yang pertama. Jika tidak, kembalikan key aslinya.
-    return validKeys.length > 0 ? validKeys[0] : keys[0];
+    return getContentType(msg) || Object.keys(msg)[0] || '';
 };
 
 export const getMessageContent = (msg, messageType) => {
@@ -41,14 +17,18 @@ export const getMessageContent = (msg, messageType) => {
     if (messageType === 'imageMessage') return msg.imageMessage?.caption || '';
     if (messageType === 'videoMessage') return msg.videoMessage?.caption || '';
     if (messageType === 'documentMessage') return msg.documentMessage?.caption || '';
-    
+
     // Support for Buttons & Interactive Messages
     if (messageType === 'buttonsResponseMessage') return msg.buttonsResponseMessage?.selectedButtonId || '';
     if (messageType === 'listResponseMessage') return msg.listResponseMessage?.singleSelectReply?.selectedRowId || '';
     if (messageType === 'templateButtonReplyMessage') return msg.templateButtonReplyMessage?.selectedId || '';
     if (messageType === 'interactiveResponseMessage') {
-        const body = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}');
-        return body.id || '';
+        try {
+            const body = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}');
+            return body.id || '';
+        } catch {
+            return '';
+        }
     }
 
     return '';

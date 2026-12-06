@@ -1,3 +1,11 @@
+import {
+    downloadContentFromMessage,
+    toBuffer,
+    isJidGroup,
+    isLidUser,
+    isPnUser,
+    jidNormalizedUser
+} from 'baileys';
 import { resolveLidToJid } from '../lid-resolver.js';
 import { unwrapMessage, getMessageType, getMessageContent } from './messageUnwrapper.js';
 import { getPP, sendAlbumMessage } from '../baileys-utils.js';
@@ -7,21 +15,21 @@ import User from '../../databases/orm/User.js';
 import Group from '../../databases/orm/Group.js';
 
 export const extractMessageData = (m, sock) => {
-    const isGroup = m.key.remoteJid.endsWith('@g.us');
     const rawRemoteJid = m.key.remoteJid;
+    const isGroup = isJidGroup(rawRemoteJid);
     const fromMe = m.key.fromMe;
     const rawBotId = sock?.user?.id || '';
-    const botJid = resolveLidToJid(rawBotId.split(':')[0].split('@')[0] + (rawBotId.includes('@lid') ? '@lid' : '@s.whatsapp.net'), sock);
+    const botJid = rawBotId ? resolveLidToJid(jidNormalizedUser(rawBotId), sock) : '';
 
     let rawSenderJid;
     if (fromMe) {
         rawSenderJid = botJid;
     } else {
         rawSenderJid = isGroup ? (m.key.participant || rawRemoteJid) : rawRemoteJid;
-        if (rawSenderJid && rawSenderJid.endsWith('@lid')) {
-            if (isGroup && m.key.participantAlt && m.key.participantAlt.endsWith('@s.whatsapp.net')) {
+        if (rawSenderJid && isLidUser(rawSenderJid)) {
+            if (isGroup && isPnUser(m.key.participantAlt)) {
                 rawSenderJid = m.key.participantAlt;
-            } else if (!isGroup && m.key.remoteJidAlt && m.key.remoteJidAlt.endsWith('@s.whatsapp.net')) {
+            } else if (!isGroup && isPnUser(m.key.remoteJidAlt)) {
                 rawSenderJid = m.key.remoteJidAlt;
             }
         }
@@ -108,7 +116,7 @@ export const extractMessageData = (m, sock) => {
         // Helper Methods
         parseTargetJid: () => {
             let targetJid = null;
-            if (contextInfo.mentionedJid && contextInfo.mentionedJid.length > 0) {
+            if (contextInfo.mentionedJid?.length > 0) {
                 targetJid = contextInfo.mentionedJid[0];
             } else if (isQuoted) {
                 targetJid = contextInfo.participant || contextInfo.remoteJid;
@@ -119,7 +127,7 @@ export const extractMessageData = (m, sock) => {
                     }
                 }
             } else if (args[0]) {
-                let num = args[0].replace(/[^0-9]/g, '');
+                const num = args[0].replace(/[^0-9]/g, '');
                 if (num.length >= 10) {
                     targetJid = num + '@s.whatsapp.net';
                 }
@@ -127,8 +135,8 @@ export const extractMessageData = (m, sock) => {
             if (!targetJid) return null;
 
             const resolved = resolveLidToJid(targetJid, sock);
-            if (resolved.endsWith('@g.us')) return resolved;
-            return resolved.split(':')[0].split('@')[0] + '@s.whatsapp.net';
+            if (isJidGroup(resolved)) return resolved;
+            return jidNormalizedUser(resolved);
         },
 
         downloadMedia: async () => {
@@ -148,53 +156,15 @@ export const extractMessageData = (m, sock) => {
             const mediaType = targetType.replace('Message', '');
             const baileysType = mediaType === 'sticker' ? 'image' : mediaType;
             const mediaObj = targetMsg[targetType] || targetMsg;
-            const { downloadContentFromMessage, DEF_MEDIA_HOST } = await import('baileys');
 
-            // Hindari bug host placeholder seperti a.whatsapp.net pada Baileys 7.x saat directPath tersedia
-            let opts = {};
-            if (mediaObj?.directPath && mediaObj?.url) {
-                try {
-                    const host = new URL(mediaObj.url).host;
-                    if (host === 'a.whatsapp.net') {
-                        opts = { host: DEF_MEDIA_HOST || 'mmg.whatsapp.net' };
-                    }
-                } catch {
-                    opts = { host: DEF_MEDIA_HOST || 'mmg.whatsapp.net' };
-                }
-            }
-
-            let stream;
-            try {
-                stream = await downloadContentFromMessage(mediaObj, baileysType, opts);
-            } catch (err) {
-                if (mediaObj?.directPath && !opts.host && /ENOTFOUND|EAI_AGAIN/i.test(err?.message || '')) {
-                    stream = await downloadContentFromMessage(mediaObj, baileysType, {
-                        host: DEF_MEDIA_HOST || 'mmg.whatsapp.net'
-                    });
-                } else {
-                    throw err;
-                }
-            }
-
-            let buffer = Buffer.from([]);
-            for await (const chunk of stream) {
-                buffer = Buffer.concat([buffer, chunk]);
-            }
-            return buffer;
+            // Baileys v7.1.0 secara resmi menangani placeholder host (a.whatsapp.net) di dalam downloadContentFromMessage
+            const stream = await downloadContentFromMessage(mediaObj, baileysType);
+            return await toBuffer(stream);
         },
 
         reply: async (text) => sock.sendMessage(remoteJid, { text }, { quoted: m }),
-        //reply: async (text) => {
-        //    await sock.sendPresenceUpdate('composing', remoteJid);
-        //    const delay = Math.floor(Math.random() * 1500) + 1000;
-        //    await new Promise(resolve => setTimeout(resolve, delay));
-        //    await sock.sendPresenceUpdate('paused', remoteJid);
-        //
-        //    return sock.sendMessage(remoteJid, { text }, { quoted: m });
-        //},
         react: async (emoji) => sock.sendMessage(remoteJid, { react: { text: emoji, key: m.key } }),
         getPP: async (jid, type = 'image') => getPP(sock, jid, type),
         sendAlbum: async (medias, options = {}) => sendAlbumMessage(sock, remoteJid, medias, { quoted: m, ...options })
     };
 };
-
