@@ -4,75 +4,12 @@ import crypto, { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sharp from 'sharp';
-import { proto, prepareWAMessageMedia, downloadContentFromMessage, toBuffer } from 'baileys';
+import { prepareWAMessageMedia, downloadContentFromMessage, toBuffer } from 'baileys';
 import { imageToWebp, videoToWebp, writeExif, formatStickerAuthor } from '../../libs/sticker/sticker.js';
 
 const execFileAsync = promisify(execFile);
 const tmpDir = path.join(process.cwd(), 'tmp');
 if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
-
-function patchBaileysAudioStickerProto() {
-    const Msg = proto?.Message;
-    const StickerMsg = Msg?.StickerMessage;
-    const AudioMsg = Msg?.AudioMessage;
-    const FutureProofMsg = Msg?.FutureProofMessage;
-
-    if (!Msg || !StickerMsg || !AudioMsg || !FutureProofMsg) {
-        throw new Error('Struktur proto Baileys tidak ditemukan.');
-    }
-
-    if (Msg.__audioStickerPatched) return;
-
-    if (!StickerMsg.encode.toString().includes('audioMessage')) {
-        const origStickerEncode = StickerMsg.encode.bind(StickerMsg);
-        StickerMsg.encode = function encode(message, writer) {
-            writer = origStickerEncode(message, writer);
-            if (message?.audioMessage != null) {
-                AudioMsg.encode(
-                    message.audioMessage,
-                    writer.uint32(210).fork()
-                ).ldelim();
-            }
-            return writer;
-        };
-
-        const origStickerFromObject = StickerMsg.fromObject.bind(StickerMsg);
-        StickerMsg.fromObject = function fromObject(object) {
-            const msg = origStickerFromObject(object);
-            if (object?.audioMessage != null) {
-                msg.audioMessage = AudioMsg.fromObject(object.audioMessage);
-            }
-            return msg;
-        };
-    }
-
-    if (!Msg.encode.toString().includes('audioStickerMessage')) {
-        const origMsgEncode = Msg.encode.bind(Msg);
-        Msg.encode = function encode(message, writer) {
-            writer = origMsgEncode(message, writer);
-            if (message?.audioStickerMessage != null) {
-                FutureProofMsg.encode(
-                    message.audioStickerMessage,
-                    writer.uint32(1074).fork()
-                ).ldelim();
-            }
-            return writer;
-        };
-
-        const origMsgFromObject = Msg.fromObject.bind(Msg);
-        Msg.fromObject = function fromObject(object) {
-            const msg = origMsgFromObject(object);
-            if (object?.audioStickerMessage != null) {
-                msg.audioStickerMessage = FutureProofMsg.fromObject(
-                    object.audioStickerMessage
-                );
-            }
-            return msg;
-        };
-    }
-
-    Msg.__audioStickerPatched = true;
-}
 
 function isWebP(buffer) {
     return buffer.length >= 12 &&
@@ -221,8 +158,6 @@ async function toOggOpus(buffer, tempFiles) {
 }
 
 async function sendAudioSticker(sock, remoteJid, m, stickerBuffer, oggResult) {
-    patchBaileysAudioStickerProto();
-
     const meta = await sharp(stickerBuffer).metadata().catch(() => ({}));
     const width = meta.width || 512;
     const height = meta.height || 512;

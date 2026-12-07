@@ -23,8 +23,6 @@ MEDIA_PATH_MAP[CHAT_WALLPAPER_MEDIA_TYPE] = '/mms/chat-wallpaper-image';
 MEDIA_HKDF_KEY_MAPPING[CHAT_WALLPAPER_MEDIA_TYPE] = 'Chat Wallpaper';
 
 const MAX_WALLPAPER_BYTES = 10 * 1024 * 1024; // 10 MB
-const PROTOCOL_TYPE_CHAT_THEME_SETTING = 34;
-const PROTO_PATCH_SYMBOL = Symbol.for('ryzumi.protocolMessage.chatThemeSetting.patched');
 
 export class ThemeError extends Error {
     constructor(code, message, options = {}) {
@@ -506,133 +504,6 @@ function buildSolidColorWallpaper(hex) {
     };
 }
 
-function encodeChatThemeSetting(setting, w) {
-    if (setting.settingTimestampMs != null) {
-        w.uint32(8).int64(setting.settingTimestampMs);
-    }
-    if (setting.clearTheme != null) {
-        w.uint32(16).bool(Boolean(setting.clearTheme));
-    }
-    if (setting.colorSchemeId != null) {
-        w.uint32(26).string(String(setting.colorSchemeId));
-    }
-    if (setting.defaultWallpaper != null) {
-        const sub = w.uint32(82).fork();
-        if (setting.defaultWallpaper.isDoodleEnabled != null) {
-            sub.uint32(8).bool(Boolean(setting.defaultWallpaper.isDoodleEnabled));
-        }
-        sub.ldelim();
-    } else if (setting.solidColor != null) {
-        const sc = setting.solidColor;
-        const sub = w.uint32(90).fork();
-        if (sc.backgroundLightArgb != null) sub.uint32(13).fixed32(sc.backgroundLightArgb >>> 0);
-        if (sc.backgroundDarkArgb != null) sub.uint32(21).fixed32(sc.backgroundDarkArgb >>> 0);
-        if (sc.isDoodleEnabled != null) sub.uint32(24).bool(Boolean(sc.isDoodleEnabled));
-        if (sc.doodleLightArgb != null) sub.uint32(37).fixed32(sc.doodleLightArgb >>> 0);
-        if (sc.doodleDarkArgb != null) sub.uint32(45).fixed32(sc.doodleDarkArgb >>> 0);
-        sub.ldelim();
-    } else if (setting.stockImage != null) {
-        const si = setting.stockImage;
-        const sub = w.uint32(98).fork();
-        if (si.stockImageId != null) sub.uint32(10).string(String(si.stockImageId));
-        if (si.dimLevel != null) sub.uint32(21).float(Number(si.dimLevel));
-        sub.ldelim();
-    } else if (setting.customImage != null) {
-        const ci = setting.customImage;
-        const sub = w.uint32(106).fork();
-        if (ci.directPath != null) sub.uint32(10).string(String(ci.directPath));
-        if (ci.mediaKey != null) sub.uint32(18).bytes(ci.mediaKey);
-        if (ci.fileEncSha256 != null) sub.uint32(26).bytes(ci.fileEncSha256);
-        if (ci.fileSha256 != null) sub.uint32(34).bytes(ci.fileSha256);
-        if (ci.dimLevel != null) sub.uint32(45).float(Number(ci.dimLevel));
-        sub.ldelim();
-    } else if (setting.animatedWallpaper != null) {
-        const aw = setting.animatedWallpaper;
-        const sub = w.uint32(114).fork();
-        if (aw.animatedWallpaperId != null) sub.uint32(10).string(String(aw.animatedWallpaperId));
-        if (aw.dimLevel != null) sub.uint32(21).float(Number(aw.dimLevel));
-        sub.ldelim();
-    }
-    return w;
-}
-
-function decodeChatThemeSetting(reader, length) {
-    const end = length === undefined ? reader.len : reader.pos + length;
-    const out = {};
-    while (reader.pos < end) {
-        const tag = reader.uint32();
-        const field = tag >>> 3;
-        const wire = tag & 7;
-        if (field === 1 && wire === 0) out.settingTimestampMs = Number(reader.int64());
-        else if (field === 2 && wire === 0) out.clearTheme = reader.bool();
-        else if (field === 3 && wire === 2) out.colorSchemeId = reader.string();
-        else if (field === 13 && wire === 2) {
-            const subEnd = reader.pos + reader.uint32();
-            const ci = {};
-            while (reader.pos < subEnd) {
-                const st = reader.uint32();
-                const sf = st >>> 3;
-                const sw = st & 7;
-                if (sf === 1 && sw === 2) ci.directPath = reader.string();
-                else if (sf === 2 && sw === 2) ci.mediaKeyB64 = Buffer.from(reader.bytes()).toString('base64');
-                else if (sf === 3 && sw === 2) ci.fileEncSha256B64 = Buffer.from(reader.bytes()).toString('base64');
-                else if (sf === 4 && sw === 2) ci.fileSha256B64 = Buffer.from(reader.bytes()).toString('base64');
-                else if (sf === 5 && sw === 5) ci.dimLevel = reader.float();
-                else {
-                    ci[`unknown_${sf}_w${sw}`] = true;
-                    reader.skipType(sw);
-                }
-            }
-            out.customImage = ci;
-        } else {
-            out[`field_${field}_w${wire}`] = true;
-            reader.skipType(wire);
-        }
-    }
-    return out;
-}
-
-export function ensureChatThemeProtoPatch() {
-    const ProtocolMessage = proto?.Message?.ProtocolMessage;
-    if (!ProtocolMessage || ProtocolMessage[PROTO_PATCH_SYMBOL]) return;
-
-    const originalEncode = ProtocolMessage.encode.bind(ProtocolMessage);
-    ProtocolMessage.encode = function patchedEncode(message, writer) {
-        const w = originalEncode(message, writer);
-        if (message && message.chatThemeSetting != null) {
-            encodeChatThemeSetting(message.chatThemeSetting, w.uint32(242).fork()).ldelim();
-        }
-        return w;
-    };
-
-    const originalDecode = ProtocolMessage.decode.bind(ProtocolMessage);
-    ProtocolMessage.decode = function patchedDecode(reader, length) {
-        const startPos = reader.pos;
-        const end = length === undefined ? reader.len : reader.pos + length;
-        const msg = originalDecode(reader, length);
-        if (msg && msg.type === PROTOCOL_TYPE_CHAT_THEME_SETTING) {
-            const savedPos = reader.pos;
-            reader.pos = startPos;
-            while (reader.pos < end) {
-                const tag = reader.uint32();
-                const field = tag >>> 3;
-                const wire = tag & 7;
-                if (field === 30 && wire === 2) {
-                    msg.chatThemeSetting = decodeChatThemeSetting(reader, reader.uint32());
-                } else {
-                    reader.skipType(wire);
-                }
-            }
-            reader.pos = savedPos;
-        }
-        return msg;
-    };
-
-    ProtocolMessage[PROTO_PATCH_SYMBOL] = true;
-}
-
-ensureChatThemeProtoPatch();
-
 async function uploadCustomWallpaper(sock, imageBuffer) {
     if (typeof sock?.waUploadToServer !== 'function') {
         throw new ThemeError(
@@ -827,8 +698,6 @@ export async function setThemeGroup(sock, groupJid, content = {}, options = {}) 
         throw new ThemeError('UNSUPPORTED_TRANSPORT', 'Socket tidak mendukung pengiriman tema.');
     }
 
-    ensureChatThemeProtoPatch();
-
     const acceptedMessageIds = [];
     const nowMs = Date.now();
     const chatThemeSetting = {
@@ -857,7 +726,7 @@ export async function setThemeGroup(sock, groupJid, content = {}, options = {}) 
 
     const protocolPayload = {
         protocolMessage: {
-            type: PROTOCOL_TYPE_CHAT_THEME_SETTING,
+            type: proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING,
             timestampMs: nowMs,
             chatThemeSetting,
         },

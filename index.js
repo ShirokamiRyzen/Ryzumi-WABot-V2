@@ -1,4 +1,4 @@
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestWaWebVersion, Browsers } from 'baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, proto } from 'baileys';
 import chalk from 'chalk';
 import pino from 'pino';
 import config from './config.js';
@@ -12,6 +12,7 @@ import { startCronJobs } from './libs/cronjob.js';
 import Group from './databases/orm/Group.js';
 import { getGroupMetadata, setGroupMetadata } from './libs/groupCache.js';
 import { cacheMessage, getCachedMessage } from './libs/messageCache.js';
+import { attachAutoHdMedia } from './libs/baileys-utils.js';
 import Setting from './databases/orm/Setting.js';
 
 
@@ -93,14 +94,14 @@ async function connectToWhatsApp() {
         }
     }
 
-    // Fetch and use the latest live WhatsApp Web version to avoid 405 errors
-    const { version: waVersion, isLatest, error: versionError } = await fetchLatestWaWebVersion().catch(err => {
-        console.error('Failed to fetch latest WhatsApp Web version:', err);
+    // Fetch latest Baileys-tested WhatsApp Web revision (restored in v7.1.1 with daily protococktail)
+    const { version: waVersion, isLatest, error: versionError } = await fetchLatestBaileysVersion().catch(err => {
+        console.error('Failed to fetch latest Baileys version:', err);
         return { version: undefined, isLatest: false, error: err };
     });
 
     if (versionError) {
-        console.warn(chalk.yellow(`Failed to fetch latest WhatsApp Web version, using fallback: ${versionError.message || versionError}`));
+        console.warn(chalk.yellow(`Failed to fetch latest Baileys version, using fallback: ${versionError.message || versionError}`));
     }
 
     if (waVersion) {
@@ -126,6 +127,9 @@ async function connectToWhatsApp() {
         cachedGroupMetadata: async (jid) => getGroupMetadata(jid),
         getMessage: async (key) => getCachedMessage(key?.id)?.message || undefined,
     });
+
+    // Otomatis kirim pasangan HD (dual-upload) untuk semua gambar & video reguler
+    attachAutoHdMedia(sock);
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -173,6 +177,13 @@ async function connectToWhatsApp() {
 
         for (const m of messages) {
             if (!m.message) continue;
+
+            // Abaikan echo internal dari pasangan HD dual-upload agar tidak duplikat di log
+            const assocType = m.message?.messageContextInfo?.messageAssociation?.associationType;
+            if (
+                assocType === proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD ||
+                assocType === proto.MessageAssociation.AssociationType.HD_VIDEO_DUAL_UPLOAD
+            ) continue;
 
             // Simpan pesan ke cache agar media yang di-strip saat reply (seperti view-once) tetap bisa diproses
             cacheMessage(m);

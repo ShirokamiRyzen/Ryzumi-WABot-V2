@@ -1,5 +1,71 @@
-import { jidNormalizedUser } from 'baileys';
+import { isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
 import config from '../config.js';
+
+const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
+
+const isEligibleForHd = (jid, content, options = {}) => {
+    if (!content || typeof content !== 'object') return false;
+    if (options?.hd === false || content.hd === false) return false;
+    if (content.edit || content.delete || content.viewOnce || content.association || content.albumParentKey) {
+        return false;
+    }
+    if (options?.broadcast || isJidBroadcast(jid)) return false;
+
+    const hasImage = 'image' in content && Boolean(content.image);
+    const hasVideo = 'video' in content && Boolean(content.video) && !content.ptv && !content.gifPlayback;
+
+    return hasImage || hasVideo;
+};
+
+/**
+ * Wrap sock.sendMessage so every regular image/video automatically sends an HD dual-upload pair
+ * using Baileys v7.1.1 official `association: { type: 'HD', parent }`.
+ * Pass `{ hd: false }` in options to opt out for a specific send.
+ * @param {import('baileys').WASocket} sock
+ */
+export const attachAutoHdMedia = (sock) => {
+    if (!sock || typeof sock.sendMessage !== 'function' || sock[AUTO_HD_PATCHED]) {
+        return sock;
+    }
+
+    const originalSendMessage = sock.sendMessage.bind(sock);
+
+    sock.sendMessage = async (jid, content, options = {}) => {
+        if (!isEligibleForHd(jid, content, options)) {
+            return originalSendMessage(jid, content, options);
+        }
+
+        const mediaKey = 'image' in content && content.image ? 'image' : 'video';
+        let mediaSource = content[mediaKey];
+        let sendContent = content;
+
+        // Buffer non-replayable streams once so both standard & HD uploads can reuse the bytes
+        if (mediaSource && typeof mediaSource === 'object' && 'stream' in mediaSource && mediaSource.stream) {
+            mediaSource = await toBuffer(mediaSource.stream);
+            sendContent = { ...content, [mediaKey]: mediaSource };
+        }
+
+        const sent = await originalSendMessage(jid, sendContent, options);
+
+        if (sent?.key?.id) {
+            const hdPayload = {
+                [mediaKey]: mediaSource,
+                association: { type: 'HD', parent: sent }
+            };
+            if (content.mimetype) hdPayload.mimetype = content.mimetype;
+            if (mediaKey === 'video' && content.seconds) hdPayload.seconds = content.seconds;
+
+            await originalSendMessage(jid, hdPayload).catch((err) => {
+                console.warn(`[Auto-HD] Gagal mengirim versi HD (${mediaKey}):`, err?.message || err);
+            });
+        }
+
+        return sent;
+    };
+
+    sock[AUTO_HD_PATCHED] = true;
+    return sock;
+};
 
 /**
  * Fetch profile picture URL using official Baileys profilePictureUrl (tcToken fixed in v7.1.0)
@@ -64,7 +130,7 @@ export const sendAlbumMessage = async (sock, jid, medias, options = {}) => {
 
         const sent = await sock.sendMessage(jid, {
             ...mediaPayload,
-            albumParentKey: albumMsg.key
+            association: { type: 'MEDIA_ALBUM', parent: albumMsg }
         });
         sentMessages.push(sent);
     }
