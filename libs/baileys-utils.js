@@ -1,4 +1,4 @@
-import { isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
+import { generateWAMessage, isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
 import config from '../config.js';
 
 const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
@@ -162,4 +162,49 @@ export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
     if (height) message.height = height;
 
     return sock.sendMessage(jid, message, options);
+};
+
+/**
+ * Send an `interactiveMessage` (native flow / carousel) with the hosted `<biz>` node
+ * required by WhatsApp Android clients (`actual_actors=2`, `host_storage=2`, `v=9`, `name=mixed`).
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {import('baileys').InteractiveMessageOptions} interactive
+ * @param {{ quoted?: import('baileys').WAMessage, mentions?: string[] }} [options]
+ */
+export const sendInteractiveMessage = async (sock, jid, interactive, options = {}) => {
+    const content = { interactive };
+    if (options.mentions?.length) {
+        content.mentions = options.mentions;
+    }
+
+    const fullMsg = await generateWAMessage(jid, content, {
+        userJid: sock.user?.id,
+        upload: sock.waUploadToServer,
+        quoted: options.quoted
+    });
+
+    const hostedBizNode = {
+        tag: 'biz',
+        attrs: {
+            actual_actors: '2',
+            host_storage: '2',
+            privacy_mode_ts: String(Math.floor(Date.now() / 1000))
+        },
+        content: [
+            {
+                tag: 'interactive',
+                attrs: { type: 'native_flow', v: '1' },
+                content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
+            },
+            { tag: 'quality_control', attrs: { source_type: 'third_party' } }
+        ]
+    };
+
+    await sock.relayMessage(jid, fullMsg.message, {
+        messageId: fullMsg.key.id,
+        additionalNodes: [hostedBizNode]
+    });
+
+    return fullMsg;
 };

@@ -145,21 +145,6 @@ export default {
             ];
         }
 
-        const fkon = {
-            key: {
-                fromMe: false,
-                participant: `${jid}@s.whatsapp.net`,
-                remoteJid: msgData.remoteJid
-            },
-            message: {
-                contactMessage: {
-                    displayName: name,
-                    vcard: `BEGIN:VCARD\nVERSION:3.0\nN:;${name};;;\nFN:${name}\nitem1.TEL;waid=${jid}:${jid}\nitem1.X-ABLabel:Ponsel\nEND:VCARD`,
-                    verified: true
-                }
-            }
-        };
-
         const footerText = config.SOC_GITHUB
             ? `${config.BOT_NAME || 'Ryzumi Bot'} • ${config.SOC_GITHUB}`
             : (config.BOT_NAME || 'Ryzumi Bot');
@@ -177,7 +162,7 @@ export default {
                     },
                     mentions: [msgData.senderJid]
                 },
-                { quoted: fkon }
+                { quoted: m }
             );
         } catch (err) {
             console.warn('[Menu] Gagal mengirim listMessage, fallback ke teks:', err?.message || err);
@@ -187,7 +172,7 @@ export default {
                     text: menuText.trim() + (config.SOC_GITHUB ? `\n\n${config.SOC_GITHUB}` : ''),
                     mentions: [msgData.senderJid]
                 },
-                { quoted: fkon }
+                { quoted: m }
             );
         }
     }
