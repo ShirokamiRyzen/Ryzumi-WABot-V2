@@ -1,5 +1,5 @@
 import { ryzumiCDN } from '../../libs/uploader.js';
-import { sendInteractiveMessage } from '../../libs/baileys-utils.js';
+import { sendCtaButtons } from '../../libs/baileys-utils.js';
 
 export default {
     command: ['upload', 'cdn', 'tourl'],
@@ -30,23 +30,21 @@ export default {
                 `*Ukuran:* ${result.size || 'Misterius'} bytes (๑>ᴗ<๑)`;
 
             try {
-                await sendInteractiveMessage(sock, msgData.remoteJid, {
+                await sendCtaButtons(sock, msgData.remoteJid, {
                     body: responseText,
                     footer: msgData.config?.BOT_NAME || 'Ryzumi Bot',
-                    nativeFlow: {
-                        buttons: [
-                            {
-                                type: 'cta_copy',
-                                text: 'Salin URL',
-                                code: result.url
-                            },
-                            {
-                                type: 'cta_url',
-                                text: 'Buka URL',
-                                url: result.url
-                            }
-                        ]
-                    }
+                    buttons: [
+                        {
+                            type: 'cta_copy',
+                            text: 'Salin URL',
+                            code: result.url
+                        },
+                        {
+                            type: 'cta_url',
+                            text: 'Buka URL',
+                            url: result.url
+                        }
+                    ]
                 }, { quoted: m });
             } catch {
                 await sock.sendMessage(msgData.remoteJid, { text: responseText }, { quoted: m });

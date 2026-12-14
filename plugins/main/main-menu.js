@@ -1,5 +1,32 @@
 import moment from 'moment-timezone';
+import axios from 'axios';
+import fs from 'fs';
+import path from 'path';
 import config from '../../config.js';
+
+let cachedBanner = null;
+let cachedBannerSource = null;
+
+async function getMenuBanner() {
+    const source = config.RYZUMI_BANNER;
+    if (!source) return null;
+    if (cachedBanner && cachedBannerSource === source) return cachedBanner;
+
+    try {
+        if (source.startsWith('http://') || source.startsWith('https://')) {
+            const res = await axios.get(source, { responseType: 'arraybuffer' });
+            cachedBanner = Buffer.from(res.data);
+        } else {
+            const filePath = path.resolve(process.cwd(), source);
+            cachedBanner = await fs.promises.readFile(filePath);
+        }
+        cachedBannerSource = source;
+        return cachedBanner;
+    } catch (e) {
+        console.error('Failed to load menu banner:', e?.message || e);
+        return null;
+    }
+}
 
 function capitalize(str) {
     return str ? str.charAt(0).toUpperCase() + str.slice(1) : '';
@@ -145,6 +172,36 @@ export default {
             ];
         }
 
+        const fkon = {
+            key: {
+                fromMe: false,
+                participant: `${jid}@s.whatsapp.net`,
+                remoteJid: msgData.remoteJid
+            },
+            message: {
+                contactMessage: {
+                    displayName: name,
+                    vcard: `BEGIN:VCARD\nVERSION:3.0\nN:;${name};;;\nFN:${name}\nitem1.TEL;waid=${jid}:${jid}\nitem1.X-ABLabel:Ponsel\nEND:VCARD`,
+                    verified: true
+                }
+            }
+        };
+
+        const imageBuffer = await getMenuBanner();
+        const contextInfo = {
+            mentionedJid: [msgData.senderJid],
+            ...(imageBuffer ? {
+                externalAdReply: {
+                    title: config.BOT_NAME || 'Ryzumi Starlette',
+                    body: 'Haloo, Apa Kabar Kak? 🌸✨',
+                    thumbnail: imageBuffer,
+                    sourceUrl: config.SOC_GITHUB || '',
+                    mediaType: 1,
+                    renderLargerThumbnail: true
+                }
+            } : {})
+        };
+
         const footerText = config.SOC_GITHUB
             ? `${config.BOT_NAME || 'Ryzumi Bot'} • ${config.SOC_GITHUB}`
             : (config.BOT_NAME || 'Ryzumi Bot');
@@ -160,9 +217,9 @@ export default {
                         buttonText,
                         sections
                     },
-                    mentions: [msgData.senderJid]
+                    contextInfo
                 },
-                { quoted: m }
+                { quoted: fkon }
             );
         } catch (err) {
             console.warn('[Menu] Gagal mengirim listMessage, fallback ke teks:', err?.message || err);
@@ -170,9 +227,9 @@ export default {
                 msgData.remoteJid,
                 {
                     text: menuText.trim() + (config.SOC_GITHUB ? `\n\n${config.SOC_GITHUB}` : ''),
-                    mentions: [msgData.senderJid]
+                    contextInfo
                 },
-                { quoted: m }
+                { quoted: fkon }
             );
         }
     }

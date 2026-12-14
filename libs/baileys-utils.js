@@ -1,4 +1,4 @@
-import { generateWAMessage, isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
+import { isJidBroadcast, jidNormalizedUser, proto, toBuffer } from 'baileys';
 import config from '../config.js';
 
 const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
@@ -165,46 +165,70 @@ export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
 };
 
 /**
- * Send an `interactiveMessage` (native flow / carousel) with the hosted `<biz>` node
- * required by WhatsApp Android clients (`actual_actors=2`, `host_storage=2`, `v=9`, `name=mixed`).
+ * Send CTA buttons (`cta_copy`, `cta_url`, `cta_call`) inside a `buttonsMessage` (`replyButtons`)
+ * with `Type.NATIVE_FLOW`, which Baileys v7.2.2 pairs with the Android-compatible hosted `<biz>` node.
  * @param {import('baileys').WASocket} sock
  * @param {string} jid Target JID
- * @param {import('baileys').InteractiveMessageOptions} interactive
- * @param {{ quoted?: import('baileys').WAMessage, mentions?: string[] }} [options]
+ * @param {{ body: string, footer?: string, header?: object, buttons: Array<{ type: 'cta_copy', text: string, code: string, id?: string } | { type: 'cta_url', text: string, url: string, merchantUrl?: string, id?: string } | { type: 'cta_call', text: string, phoneNumber: string, id?: string }> }} payload
+ * @param {object} [options]
  */
-export const sendInteractiveMessage = async (sock, jid, interactive, options = {}) => {
-    const content = { interactive };
-    if (options.mentions?.length) {
-        content.mentions = options.mentions;
-    }
-
-    const fullMsg = await generateWAMessage(jid, content, {
-        userJid: sock.user?.id,
-        upload: sock.waUploadToServer,
-        quoted: options.quoted
+export const sendCtaButtons = async (sock, jid, payload, options = {}) => {
+    const { body, footer, header, buttons = [] } = payload || {};
+    const mappedButtons = buttons.map((btn, idx) => {
+        const id = btn.id || `${btn.type}_${idx}`;
+        if (btn.type === 'cta_copy') {
+            return {
+                buttonId: id,
+                buttonText: { displayText: btn.text },
+                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
+                nativeFlowInfo: {
+                    name: 'cta_copy',
+                    paramsJson: JSON.stringify({
+                        display_text: btn.text,
+                        id,
+                        copy_code: btn.code
+                    })
+                }
+            };
+        }
+        if (btn.type === 'cta_url') {
+            return {
+                buttonId: id,
+                buttonText: { displayText: btn.text },
+                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
+                nativeFlowInfo: {
+                    name: 'cta_url',
+                    paramsJson: JSON.stringify({
+                        display_text: btn.text,
+                        url: btn.url,
+                        merchant_url: btn.merchantUrl || btn.url
+                    })
+                }
+            };
+        }
+        if (btn.type === 'cta_call') {
+            return {
+                buttonId: id,
+                buttonText: { displayText: btn.text },
+                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
+                nativeFlowInfo: {
+                    name: 'cta_call',
+                    paramsJson: JSON.stringify({
+                        display_text: btn.text,
+                        phone_number: btn.phoneNumber
+                    })
+                }
+            };
+        }
+        return btn;
     });
 
-    const hostedBizNode = {
-        tag: 'biz',
-        attrs: {
-            actual_actors: '2',
-            host_storage: '2',
-            privacy_mode_ts: String(Math.floor(Date.now() / 1000))
-        },
-        content: [
-            {
-                tag: 'interactive',
-                attrs: { type: 'native_flow', v: '1' },
-                content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
-            },
-            { tag: 'quality_control', attrs: { source_type: 'third_party' } }
-        ]
+    const replyButtons = {
+        body,
+        footer,
+        buttons: mappedButtons
     };
+    if (header) replyButtons.header = header;
 
-    await sock.relayMessage(jid, fullMsg.message, {
-        messageId: fullMsg.key.id,
-        additionalNodes: [hostedBizNode]
-    });
-
-    return fullMsg;
+    return sock.sendMessage(jid, { replyButtons }, options);
 };
