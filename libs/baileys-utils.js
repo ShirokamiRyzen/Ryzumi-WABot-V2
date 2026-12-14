@@ -1,4 +1,4 @@
-import { isJidBroadcast, jidNormalizedUser, proto, toBuffer } from 'baileys';
+import { isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
 import config from '../config.js';
 
 const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
@@ -162,73 +162,4 @@ export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
     if (height) message.height = height;
 
     return sock.sendMessage(jid, message, options);
-};
-
-/**
- * Send CTA buttons (`cta_copy`, `cta_url`, `cta_call`) inside a `buttonsMessage` (`replyButtons`)
- * with `Type.NATIVE_FLOW`, which Baileys v7.2.2 pairs with the Android-compatible hosted `<biz>` node.
- * @param {import('baileys').WASocket} sock
- * @param {string} jid Target JID
- * @param {{ body: string, footer?: string, header?: object, buttons: Array<{ type: 'cta_copy', text: string, code: string, id?: string } | { type: 'cta_url', text: string, url: string, merchantUrl?: string, id?: string } | { type: 'cta_call', text: string, phoneNumber: string, id?: string }> }} payload
- * @param {object} [options]
- */
-export const sendCtaButtons = async (sock, jid, payload, options = {}) => {
-    const { body, footer, header, buttons = [] } = payload || {};
-    const mappedButtons = buttons.map((btn, idx) => {
-        const id = btn.id || `${btn.type}_${idx}`;
-        if (btn.type === 'cta_copy') {
-            return {
-                buttonId: id,
-                buttonText: { displayText: btn.text },
-                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
-                nativeFlowInfo: {
-                    name: 'cta_copy',
-                    paramsJson: JSON.stringify({
-                        display_text: btn.text,
-                        id,
-                        copy_code: btn.code
-                    })
-                }
-            };
-        }
-        if (btn.type === 'cta_url') {
-            return {
-                buttonId: id,
-                buttonText: { displayText: btn.text },
-                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
-                nativeFlowInfo: {
-                    name: 'cta_url',
-                    paramsJson: JSON.stringify({
-                        display_text: btn.text,
-                        url: btn.url,
-                        merchant_url: btn.merchantUrl || btn.url
-                    })
-                }
-            };
-        }
-        if (btn.type === 'cta_call') {
-            return {
-                buttonId: id,
-                buttonText: { displayText: btn.text },
-                type: proto.Message.ButtonsMessage.Button.Type.NATIVE_FLOW,
-                nativeFlowInfo: {
-                    name: 'cta_call',
-                    paramsJson: JSON.stringify({
-                        display_text: btn.text,
-                        phone_number: btn.phoneNumber
-                    })
-                }
-            };
-        }
-        return btn;
-    });
-
-    const replyButtons = {
-        body,
-        footer,
-        buttons: mappedButtons
-    };
-    if (header) replyButtons.header = header;
-
-    return sock.sendMessage(jid, { replyButtons }, options);
 };
