@@ -1,15 +1,19 @@
 import fs from 'fs';
 import path from 'path';
-import crypto, { randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sharp from 'sharp';
-import { prepareWAMessageMedia, downloadContentFromMessage, toBuffer } from 'baileys';
+import { downloadContentFromMessage, toBuffer } from 'baileys';
 import { imageToWebp, videoToWebp, writeExif, formatStickerAuthor } from '../../libs/sticker/sticker.js';
+import { sendSoundSticker } from '../../libs/baileys-utils.js';
 
 const execFileAsync = promisify(execFile);
 const tmpDir = path.join(process.cwd(), 'tmp');
 if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+
+const MAX_SOUND_BYTES = 1_000_000;
+const MAX_SOUND_SECONDS = 30;
 
 function isWebP(buffer) {
     return buffer.length >= 12 &&
@@ -54,48 +58,6 @@ async function visualToStickerBuffer(buffer, mime, type, exifData) {
     return await writeExif(webpBuffer, exifData);
 }
 
-async function generateWaveform(oggPath) {
-    try {
-        const { stdout } = await execFileAsync(
-            'ffmpeg',
-            [
-                '-v', 'error',
-                '-i', oggPath,
-                '-ac', '1',
-                '-ar', '8000',
-                '-f', 's16le',
-                'pipe:1'
-            ],
-            { encoding: 'buffer', maxBuffer: 5 * 1024 * 1024 }
-        );
-
-        const totalSamples = Math.floor(stdout.length / 2);
-        const bars = 64;
-        if (totalSamples < bars) return Buffer.alloc(bars, 10);
-
-        const blockSize = Math.floor(totalSamples / bars);
-        const raw = [];
-        let maxVal = 0;
-
-        for (let i = 0; i < bars; i++) {
-            let sum = 0;
-            const start = i * blockSize;
-            for (let j = 0; j < blockSize; j++) {
-                const sample = Math.abs(stdout.readInt16LE((start + j) * 2));
-                sum += sample;
-            }
-            const avg = sum / blockSize;
-            if (avg > maxVal) maxVal = avg;
-            raw.push(avg);
-        }
-
-        const multiplier = maxVal > 0 ? 100 / maxVal : 1;
-        return Buffer.from(raw.map(v => Math.min(100, Math.floor(v * multiplier))));
-    } catch {
-        return Buffer.alloc(64, 15);
-    }
-}
-
 async function toOggOpus(buffer, tempFiles) {
     const inputFile = path.join(tmpDir, `${randomUUID()}.bin`);
     const outputFile = path.join(tmpDir, `${randomUUID()}.ogg`);
@@ -110,7 +72,7 @@ async function toOggOpus(buffer, tempFiles) {
             '-fflags', '+discardcorrupt',
             '-i', inputFile,
             '-vn',
-            '-t', '25',
+            '-t', String(MAX_SOUND_SECONDS),
             '-ar', '16000',
             '-ac', '1',
             '-c:a', 'libopus',
@@ -132,90 +94,19 @@ async function toOggOpus(buffer, tempFiles) {
         throw err;
     }
 
-    let seconds = 1;
-    try {
-        const { stdout } = await execFileAsync('ffprobe', [
-            '-v', 'error',
-            '-show_entries', 'format=duration',
-            '-of', 'default=noprint_wrappers=1:nokey=1',
-            outputFile
-        ]);
-        const parsed = Math.ceil(parseFloat(stdout.trim()));
-        if (!Number.isNaN(parsed) && parsed > 0) {
-            seconds = Math.min(parsed, 25);
-        }
-    } catch {
-        seconds = 5;
+    const oggBuffer = fs.readFileSync(outputFile);
+    if (oggBuffer.length > MAX_SOUND_BYTES) {
+        throw new Error('AUDIO_TOO_LARGE');
     }
 
-    const waveform = await generateWaveform(outputFile);
-
-    return {
-        buffer: fs.readFileSync(outputFile),
-        seconds,
-        waveform
-    };
-}
-
-async function sendAudioSticker(sock, remoteJid, m, stickerBuffer, oggResult) {
-    const meta = await sharp(stickerBuffer).metadata().catch(() => ({}));
-    const width = meta.width || 512;
-    const height = meta.height || 512;
-
-    const [stickerMedia, audioMedia] = await Promise.all([
-        prepareWAMessageMedia(
-            { sticker: stickerBuffer },
-            { upload: sock.waUploadToServer }
-        ),
-        prepareWAMessageMedia(
-            {
-                audio: oggResult.buffer,
-                mimetype: 'audio/ogg; codecs=opus',
-                ptt: true
-            },
-            { upload: sock.waUploadToServer }
-        )
-    ]);
-
-    const stickerMessage = stickerMedia.stickerMessage;
-    const audioMessage = audioMedia.audioMessage;
-
-    if (!stickerMessage || !audioMessage) {
-        throw new Error('Gagal menyiapkan media stiker atau audio.');
-    }
-
-    audioMessage.mimetype = 'audio/ogg; codecs=opus';
-    audioMessage.ptt = true;
-    audioMessage.seconds = oggResult.seconds;
-    if (!audioMessage.waveform || !audioMessage.waveform.length) {
-        audioMessage.waveform = oggResult.waveform;
-    }
-
-    stickerMessage.width = width;
-    stickerMessage.height = height;
-    stickerMessage.isAnimated = isAnimatedWebP(stickerBuffer);
-    stickerMessage.isLottie = false;
-    stickerMessage.audioMessage = audioMessage;
-
-    const payload = {
-        messageContextInfo: {
-            messageSecret: crypto.randomBytes(32)
-        },
-        audioStickerMessage: {
-            message: {
-                stickerMessage
-            }
-        }
-    };
-
-    await sock.relayMessage(remoteJid, payload, { quoted: m });
+    return oggBuffer;
 }
 
 export default {
     command: ['sa', 'stickeraudio', 'saudio', 'stikeraudio'],
     category: 'sticker',
     isRegistered: true,
-    description: 'Membuat stiker WhatsApp bersuara (audio sticker) dari video bersuara atau gabungan gambar/stiker/video dengan audio/VN.',
+    description: 'Membuat stiker WhatsApp bersuara (audio sticker) resmi Baileys v7.2.2 dari video bersuara atau gabungan gambar/stiker/video dengan audio/VN.',
     async execute(sock, m, msgData, user) {
         const {
             config,
@@ -264,7 +155,8 @@ export default {
                     `Cara pakai *${prefix + cmd}* gampang banget kak~ (˶˃ ᵕ ˂˶) .ᐟ.ᐟ\n\n` +
                     `1. Kirim atau balas *video* bersuara (otomatis jadi stiker + audionya)\n` +
                     `2. Balas *audio/VN* sambil kirim *foto/video* dengan caption *${prefix + cmd}*\n` +
-                    `3. Balas *foto/stiker/video* sambil kirim *audio/VN* dengan caption *${prefix + cmd}*`
+                    `3. Balas *foto/stiker/video* sambil kirim *audio/VN* dengan caption *${prefix + cmd}*\n\n` +
+                    `_Maksimal durasi suara 30 detik & ukuran 1 MB yaa~_`
                 );
             }
 
@@ -287,12 +179,26 @@ export default {
                 throw new Error('Gagal mengunduh media audio.');
             }
 
-            const [stickerBuffer, oggResult] = await Promise.all([
+            const [stickerBuffer, soundBuffer] = await Promise.all([
                 visualToStickerBuffer(visualBuffer, visualTarget.mime, visualTarget.type, exifData),
                 toOggOpus(audioSourceBuffer, tempFiles)
             ]);
 
-            await sendAudioSticker(sock, remoteJid, m, stickerBuffer, oggResult);
+            const meta = await sharp(stickerBuffer).metadata().catch(() => ({}));
+
+            await sendSoundSticker(
+                sock,
+                remoteJid,
+                {
+                    sticker: stickerBuffer,
+                    sound: soundBuffer,
+                    isAnimated: isAnimatedWebP(stickerBuffer),
+                    width: meta.width || 512,
+                    height: meta.height || 512
+                },
+                { quoted: m }
+            );
+
             await msgData.react('✅');
         } catch (error) {
             console.error('Error in sticker-audio plugin:', error);
@@ -300,6 +206,9 @@ export default {
 
             if (error.message === 'NO_AUDIO_STREAM') {
                 return msgData.reply('Uwaaa gomenasai kak, videonya nggak ada suaranya nih~ Kirim video bersuara atau gabungkan dengan audio/VN yaa (╥﹏╥)');
+            }
+            if (error.message === 'AUDIO_TOO_LARGE') {
+                return msgData.reply('Uwaaa ukuran audionya terlalu besar (> 1 MB) nih kak~ Coba pakai audio yang lebih pendek yaa (｡T ω T｡)');
             }
             await msgData.reply(`Waaa gawat! Audio stikernya gagal dibuat: ${error.message || 'Terjadi kesalahan'}.. (｡T ω T｡)`);
         } finally {

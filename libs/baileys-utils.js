@@ -137,3 +137,29 @@ export const sendAlbumMessage = async (sock, jid, medias, options = {}) => {
 
     return { albumMsg, sentMessages };
 };
+
+/**
+ * Send WhatsApp Sticker with Sound using Baileys v7.2.2 native `sound` option
+ * (Ogg Opus or MP4/M4A, max 1 MB and 30 seconds).
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ sticker: Buffer|string|{ url: string }, sound: Buffer|string|{ url: string }, isAnimated?: boolean, width?: number, height?: number }} payload
+ * @param {object} [options] Message generation options (e.g. { quoted: m })
+ */
+export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
+    const { sticker, sound, isAnimated, width, height } = payload || {};
+    if (!sticker || !sound) {
+        throw new Error('Sticker and sound are required.');
+    }
+
+    const message = {
+        sticker: typeof sticker === 'string' ? { url: sticker } : sticker,
+        sound: typeof sound === 'string' ? { url: sound } : sound
+    };
+
+    if (typeof isAnimated === 'boolean') message.isAnimated = isAnimated;
+    if (width) message.width = width;
+    if (height) message.height = height;
+
+    return sock.sendMessage(jid, message, options);
+};

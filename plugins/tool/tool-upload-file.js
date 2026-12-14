@@ -28,7 +28,30 @@ export default {
                 `*Nama:* ${result.filename || 'ryzumi-temp'}\n` +
                 `*Ukuran:* ${result.size || 'Misterius'} bytes (๑>ᴗ<๑)`;
 
-            await sock.sendMessage(msgData.remoteJid, { text: responseText }, { quoted: m });
+            try {
+                await sock.sendMessage(msgData.remoteJid, {
+                    interactive: {
+                        body: responseText,
+                        footer: msgData.config?.BOT_NAME || 'Ryzumi Bot',
+                        nativeFlow: {
+                            buttons: [
+                                {
+                                    type: 'cta_copy',
+                                    text: 'Salin URL',
+                                    code: result.url
+                                },
+                                {
+                                    type: 'cta_url',
+                                    text: 'Buka URL',
+                                    url: result.url
+                                }
+                            ]
+                        }
+                    }
+                }, { quoted: m });
+            } catch {
+                await sock.sendMessage(msgData.remoteJid, { text: responseText }, { quoted: m });
+            }
 
         } catch (error) {
             console.error('Upload Tool Error:', error);

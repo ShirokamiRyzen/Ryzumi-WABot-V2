@@ -13,6 +13,7 @@ import Group from './databases/orm/Group.js';
 import { getGroupMetadata, setGroupMetadata } from './libs/groupCache.js';
 import { cacheMessage, getCachedMessage } from './libs/messageCache.js';
 import { attachAutoHdMedia } from './libs/baileys-utils.js';
+import { attachVoip } from './libs/voip.js';
 import Setting from './databases/orm/Setting.js';
 
 
@@ -130,6 +131,9 @@ async function connectToWhatsApp() {
 
     // Otomatis kirim pasangan HD (dual-upload) untuk semua gambar & video reguler
     attachAutoHdMedia(sock);
+
+    // Pasang Baileys VoIP CallManager (panggilan suara, video, grup & call link)
+    attachVoip(sock);
 
     sock.ev.on('creds.update', saveCreds);
 
