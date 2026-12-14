@@ -1,4 +1,4 @@
-import { isJidBroadcast, jidNormalizedUser, proto, toBuffer } from 'baileys';
+import { generateWAMessage, isJidBroadcast, isJidGroup, jidNormalizedUser, proto, toBuffer } from 'baileys';
 import config from '../config.js';
 
 const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
@@ -230,5 +230,34 @@ export const sendCtaButtons = async (sock, jid, payload, options = {}) => {
     };
     if (header) replyButtons.header = header;
 
-    return sock.sendMessage(jid, { replyButtons }, options);
+    const fullMsg = await generateWAMessage(jid, { replyButtons }, {
+        userJid: sock.user?.id,
+        upload: sock.waUploadToServer,
+        quoted: options.quoted
+    });
+
+    const additionalNodes = [
+        {
+            tag: 'biz',
+            attrs: {},
+            content: [
+                {
+                    tag: 'interactive',
+                    attrs: { type: 'native_flow', v: '1' },
+                    content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
+                }
+            ]
+        }
+    ];
+
+    if (!isJidGroup(jid)) {
+        additionalNodes.push({ tag: 'bot', attrs: { biz_bot: '1' } });
+    }
+
+    await sock.relayMessage(jid, fullMsg.message, {
+        messageId: fullMsg.key.id,
+        additionalNodes
+    });
+
+    return fullMsg;
 };
