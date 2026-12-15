@@ -1,4 +1,4 @@
-import { isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
+import { isJidBroadcast, jidNormalizedUser, normalizeMessageContent, toBuffer } from 'baileys';
 import config from '../config.js';
 import { cacheMessage } from './messageCache.js';
 
@@ -165,4 +165,75 @@ export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
     const sent = await sock.sendMessage(jid, message, options);
     if (sent) cacheMessage(sent);
     return sent;
+};
+
+/**
+ * Resolve embedded `audioMessage` for a quoted sound sticker.
+ * WhatsApp clients strip `audioMessage` when quoting a sound sticker, so if it is missing
+ * (and not in local cache), request the original message on-demand from the primary phone
+ * via Baileys `requestPlaceholderResend` (works for older stickers sent before bot startup).
+ * @param {import('baileys').WASocket} sock
+ * @param {object} m Raw Baileys message
+ * @param {object} msgData Extracted message data
+ * @param {number} [timeoutMs=7500]
+ * @returns {Promise<object|null>}
+ */
+export const fetchQuotedStickerAudio = async (sock, m, msgData, timeoutMs = 7500) => {
+    const existingAudio = msgData?.quotedMsg?.stickerMessage?.audioMessage;
+    if (existingAudio && (existingAudio.url || existingAudio.directPath)) {
+        return existingAudio;
+    }
+
+    const stanzaId = msgData?.contextInfo?.stanzaId;
+    const remoteJid = m?.key?.remoteJid;
+    if (!stanzaId || !remoteJid || typeof sock?.requestPlaceholderResend !== 'function' || !sock?.ev) {
+        return null;
+    }
+
+    const rawParticipant = msgData.contextInfo?.participant || '';
+    const botIdUser = (sock?.user?.id || '').split(':')[0].split('@')[0];
+    const botLidUser = (sock?.user?.lid || '').split(':')[0].split('@')[0];
+    const participantUser = rawParticipant.split(':')[0].split('@')[0];
+    const isQuotedFromMe = Boolean(
+        participantUser && (
+            (botIdUser && participantUser === botIdUser) ||
+            (botLidUser && participantUser === botLidUser)
+        )
+    );
+
+    const quotedKey = {
+        remoteJid,
+        fromMe: isQuotedFromMe,
+        id: stanzaId,
+        ...(msgData.isGroup && !isQuotedFromMe && rawParticipant ? { participant: rawParticipant } : {})
+    };
+
+    return new Promise((resolve) => {
+        let settled = false;
+
+        const finish = (audioMsg) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            sock.ev.off('messages.upsert', onUpsert);
+            resolve(audioMsg && (audioMsg.url || audioMsg.directPath) ? audioMsg : null);
+        };
+
+        const onUpsert = ({ messages }) => {
+            if (!Array.isArray(messages)) return;
+            for (const msg of messages) {
+                if (msg?.key?.id !== stanzaId || !msg?.message) continue;
+                const unwrapped = normalizeMessageContent(msg.message);
+                finish(unwrapped?.stickerMessage?.audioMessage || null);
+                return;
+            }
+        };
+
+        const timer = setTimeout(() => finish(null), timeoutMs);
+        sock.ev.on('messages.upsert', onUpsert);
+
+        sock.requestPlaceholderResend(quotedKey).then((res) => {
+            if (!res) finish(null);
+        }).catch(() => finish(null));
+    });
 };
