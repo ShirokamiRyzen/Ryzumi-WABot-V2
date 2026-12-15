@@ -5,7 +5,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sharp from 'sharp';
 import { downloadContentFromMessage, toBuffer } from 'baileys';
-import { imageToWebp, videoToWebp, writeExif, formatStickerAuthor } from '../../libs/sticker/sticker.js';
+import { imageToWebp, videoToWebp, writeExif, formatStickerAuthor, isWebP, isAnimatedWebP } from '../../libs/sticker/sticker.js';
 import { sendSoundSticker } from '../../libs/baileys-utils.js';
 
 const execFileAsync = promisify(execFile);
@@ -14,28 +14,6 @@ if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
 
 const MAX_SOUND_BYTES = 1_000_000;
 const MAX_SOUND_SECONDS = 30;
-
-function isWebP(buffer) {
-    return buffer.length >= 12 &&
-        buffer.toString('ascii', 0, 4) === 'RIFF' &&
-        buffer.toString('ascii', 8, 12) === 'WEBP';
-}
-
-function isAnimatedWebP(buffer) {
-    if (!isWebP(buffer)) return false;
-
-    let offset = 12;
-    while (offset < buffer.length - 8) {
-        const chunk = buffer.toString('ascii', offset, offset + 4);
-        const size = buffer.readUInt32LE(offset + 4);
-
-        if (chunk === 'VP8X' && (buffer[offset + 8] & 0x02)) return true;
-        if (chunk === 'ANIM' || chunk === 'ANMF') return true;
-
-        offset += 8 + size + (size % 2);
-    }
-    return false;
-}
 
 async function downloadMessageBuffer(targetMsg, targetType) {
     if (!targetMsg || !targetType) return null;

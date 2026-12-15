@@ -1,5 +1,6 @@
 import { isJidBroadcast, jidNormalizedUser, toBuffer } from 'baileys';
 import config from '../config.js';
+import { cacheMessage } from './messageCache.js';
 
 const AUTO_HD_PATCHED = Symbol.for('ryzumi.sock.autoHdMedia');
 
@@ -161,5 +162,7 @@ export const sendSoundSticker = async (sock, jid, payload, options = {}) => {
     if (width) message.width = width;
     if (height) message.height = height;
 
-    return sock.sendMessage(jid, message, options);
+    const sent = await sock.sendMessage(jid, message, options);
+    if (sent) cacheMessage(sent);
+    return sent;
 };

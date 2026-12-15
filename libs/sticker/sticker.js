@@ -1,8 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import ffmpeg from 'fluent-ffmpeg';
+import sharp from 'sharp';
 import webpmux from 'node-webpmux';
+
+const execFileAsync = promisify(execFile);
 
 const tmpDir = path.join(process.cwd(), 'tmp');
 if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir);
@@ -143,4 +148,174 @@ async function writeExif(media, metadata) {
     return await img.save(null);
 }
 
-export { imageToWebp, videoToWebp, writeExif, formatStickerAuthor };
+/**
+ * Check if buffer is a valid WebP file
+ */
+function isWebP(buffer) {
+    return Buffer.isBuffer(buffer) &&
+        buffer.length >= 12 &&
+        buffer.toString('ascii', 0, 4) === 'RIFF' &&
+        buffer.toString('ascii', 8, 12) === 'WEBP';
+}
+
+/**
+ * Check if WebP buffer is animated
+ */
+function isAnimatedWebP(buffer) {
+    if (!isWebP(buffer)) return false;
+
+    let offset = 12;
+    while (offset < buffer.length - 8) {
+        const chunk = buffer.toString('ascii', offset, offset + 4);
+        const size = buffer.readUInt32LE(offset + 4);
+
+        if (chunk === 'VP8X' && (buffer[offset + 8] & 0x02)) return true;
+        if (chunk === 'ANIM' || chunk === 'ANMF') return true;
+
+        offset += 8 + size + (size % 2);
+    }
+    return false;
+}
+
+/**
+ * Probe media duration in seconds using ffprobe
+ */
+async function getMediaDuration(filePath) {
+    try {
+        const { stdout } = await execFileAsync('ffprobe', [
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            filePath
+        ]);
+        const duration = parseFloat(stdout.trim());
+        return Number.isFinite(duration) && duration > 0 ? duration : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Merge MP4 video buffer with sticker audio buffer (Ogg Opus / M4A) into WhatsApp-compatible MP4 (H.264 + AAC)
+ */
+async function mergeVideoAudio(videoBuffer, audioBuffer) {
+    const id = crypto.randomBytes(6).readUIntLE(0, 6).toString(36);
+    const tmpVideo = path.join(tmpDir, `${id}-v.mp4`);
+    const tmpAudio = path.join(tmpDir, `${id}-a.bin`);
+    const tmpOut = path.join(tmpDir, `${id}-out.mp4`);
+
+    try {
+        fs.writeFileSync(tmpVideo, videoBuffer);
+        fs.writeFileSync(tmpAudio, audioBuffer);
+
+        const [videoDuration, audioDuration] = await Promise.all([
+            getMediaDuration(tmpVideo),
+            getMediaDuration(tmpAudio)
+        ]);
+
+        const shouldLoopVideo = videoDuration && audioDuration
+            ? videoDuration + 0.15 < audioDuration
+            : true;
+
+        const args = shouldLoopVideo
+            ? [
+                '-y', '-loglevel', 'error',
+                '-stream_loop', '-1',
+                '-i', tmpVideo,
+                '-i', tmpAudio,
+                '-map', '0:v:0',
+                '-map', '1:a:0',
+                '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+                '-c:v', 'libx264',
+                '-preset', 'veryfast',
+                '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac',
+                '-b:a', '128k',
+                '-ar', '44100',
+                '-ac', '2',
+                '-shortest',
+                '-movflags', '+faststart',
+                tmpOut
+            ]
+            : [
+                '-y', '-loglevel', 'error',
+                '-i', tmpVideo,
+                '-i', tmpAudio,
+                '-map', '0:v:0',
+                '-map', '1:a:0',
+                '-c:v', 'copy',
+                '-c:a', 'aac',
+                '-b:a', '128k',
+                '-ar', '44100',
+                '-ac', '2',
+                '-movflags', '+faststart',
+                tmpOut
+            ];
+
+        await execFileAsync('ffmpeg', args);
+        return fs.readFileSync(tmpOut);
+    } finally {
+        safeUnlink(tmpVideo);
+        safeUnlink(tmpAudio);
+        safeUnlink(tmpOut);
+    }
+}
+
+/**
+ * Convert a static WebP sticker + audio buffer into an MP4 video (H.264 + AAC)
+ */
+async function staticStickerAudioToMp4(webpBuffer, audioBuffer) {
+    const id = crypto.randomBytes(6).readUIntLE(0, 6).toString(36);
+    const tmpImage = path.join(tmpDir, `${id}-img.png`);
+    const tmpAudio = path.join(tmpDir, `${id}-a.bin`);
+    const tmpOut = path.join(tmpDir, `${id}-out.mp4`);
+
+    try {
+        const pngBuffer = await sharp(webpBuffer)
+            .flatten({ background: '#ffffff' })
+            .png()
+            .toBuffer();
+
+        fs.writeFileSync(tmpImage, pngBuffer);
+        fs.writeFileSync(tmpAudio, audioBuffer);
+
+        await execFileAsync('ffmpeg', [
+            '-y', '-loglevel', 'error',
+            '-loop', '1',
+            '-framerate', '15',
+            '-i', tmpImage,
+            '-i', tmpAudio,
+            '-map', '0:v:0',
+            '-map', '1:a:0',
+            '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+            '-c:v', 'libx264',
+            '-tune', 'stillimage',
+            '-preset', 'veryfast',
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-ar', '44100',
+            '-ac', '2',
+            '-shortest',
+            '-movflags', '+faststart',
+            tmpOut
+        ]);
+
+        return fs.readFileSync(tmpOut);
+    } finally {
+        safeUnlink(tmpImage);
+        safeUnlink(tmpAudio);
+        safeUnlink(tmpOut);
+    }
+}
+
+export {
+    imageToWebp,
+    videoToWebp,
+    writeExif,
+    formatStickerAuthor,
+    isWebP,
+    isAnimatedWebP,
+    mergeVideoAudio,
+    staticStickerAudioToMp4
+};

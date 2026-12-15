@@ -1,12 +1,14 @@
-import { webp2mp4 } from '../../libs/webp2mp4.js';
 import axios from 'axios';
+import { downloadContentFromMessage, toBuffer } from 'baileys';
+import { webp2mp4 } from '../../libs/webp2mp4.js';
+import { isAnimatedWebP, mergeVideoAudio, staticStickerAudioToMp4 } from '../../libs/sticker/sticker.js';
 
 export default {
   command: ['tovideo', 'tovid'],
   category: 'sticker',
   isRegistered: true,
   limit: true,
-  description: 'Mengubah stiker (animasi) menjadi video (tovideo/tovid).',
+  description: 'Mengubah stiker (animasi/audio) menjadi video beserta suaranya (tovideo/tovid).',
   async execute(sock, m, msgData) {
     // Memastikan yang dibalas adalah stiker
     if (!msgData.isQuoted || msgData.quotedType !== 'stickerMessage') {
@@ -18,21 +20,41 @@ export default {
     await msgData.react('⏳');
 
     try {
-      // Unduh stiker yang dibalas
-      const buffer = await msgData.downloadMedia();
+      const stickerAudioMsg = msgData.quotedMsg?.stickerMessage?.audioMessage;
+      const hasStickerAudio = Boolean(stickerAudioMsg && (stickerAudioMsg.url || stickerAudioMsg.directPath));
+
+      // Unduh stiker (dan audio jika stiker bersuara) secara paralel
+      const [buffer, audioBuffer] = await Promise.all([
+        msgData.downloadMedia(),
+        hasStickerAudio
+          ? downloadContentFromMessage(stickerAudioMsg, 'audio').then(toBuffer)
+          : Promise.resolve(null)
+      ]);
       if (!buffer) throw new Error('Gagal mengunduh stikernya kak.. (╥﹏╥)');
 
-      const resultUrl = await webp2mp4(buffer);
-      if (!resultUrl) {
-        throw new Error('Gagal mengonversi stiker. Mungkin stikernya terlalu besar atau ada masalah di server EZGIF.. (╥﹏╥)');
-      }
+      const hasAudio = Boolean(audioBuffer && audioBuffer.length > 0);
+      let finalBuffer;
 
-      const res = await axios.get(resultUrl, { responseType: 'arraybuffer', timeout: 30000 });
-      const finalBuffer = Buffer.from(res.data);
+      if (!isAnimatedWebP(buffer) && hasAudio) {
+        finalBuffer = await staticStickerAudioToMp4(buffer, audioBuffer);
+      } else {
+        const resultUrl = await webp2mp4(buffer);
+        if (!resultUrl) {
+          throw new Error('Gagal mengonversi stiker. Mungkin stikernya terlalu besar atau ada masalah di server EZGIF.. (╥﹏╥)');
+        }
+
+        const res = await axios.get(resultUrl, { responseType: 'arraybuffer', timeout: 30000 });
+        const videoBuffer = Buffer.from(res.data);
+        finalBuffer = hasAudio
+          ? await mergeVideoAudio(videoBuffer, audioBuffer)
+          : videoBuffer;
+      }
 
       await sock.sendMessage(msgData.remoteJid, {
         video: finalBuffer,
-        caption: 'Ini videonya kak, sudah jadi~! (๑>ᴗ<๑)',
+        caption: hasAudio
+          ? 'Ini videonya lengkap sama suaranya kak, sudah jadi~! (๑>ᴗ<๑)'
+          : 'Ini videonya kak, sudah jadi~! (๑>ᴗ<๑)',
         mimetype: 'video/mp4'
       }, { quoted: m });
 

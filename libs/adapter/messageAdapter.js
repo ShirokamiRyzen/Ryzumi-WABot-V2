@@ -58,17 +58,29 @@ export const extractMessageData = (m, sock) => {
     let quotedType = isQuoted ? getMessageType(quotedMsg) : '';
 
     // Fallback ke messageCache jika quotedMessage kehilangan url/directPath (misal reply pesan view-once)
+    // atau kehilangan audioMessage pada sound sticker (WhatsApp strip audioMessage saat quote)
     if (isQuoted && contextInfo.stanzaId) {
         const quotedMediaObj = quotedMsg?.[quotedType];
         const isStrippedMedia = !quotedMediaObj || (!quotedMediaObj.url && !quotedMediaObj.directPath);
-        if (isStrippedMedia) {
+        const isStickerWithoutAudio = quotedType === 'stickerMessage' && !quotedMediaObj?.audioMessage;
+        if (isStrippedMedia || isStickerWithoutAudio) {
             const cached = getCachedMessage(contextInfo.stanzaId);
             if (cached?.message) {
                 const unwrappedCached = unwrapMessage(cached.message);
                 const cachedType = getMessageType(unwrappedCached);
                 if (cachedType && unwrappedCached[cachedType]) {
-                    quotedMsg = unwrappedCached;
-                    quotedType = cachedType;
+                    if (isStrippedMedia) {
+                        quotedMsg = unwrappedCached;
+                        quotedType = cachedType;
+                    } else if (cachedType === 'stickerMessage' && unwrappedCached.stickerMessage?.audioMessage) {
+                        quotedMsg = {
+                            ...quotedMsg,
+                            stickerMessage: {
+                                ...quotedMsg.stickerMessage,
+                                audioMessage: unwrappedCached.stickerMessage.audioMessage
+                            }
+                        };
+                    }
                 }
             }
         }
