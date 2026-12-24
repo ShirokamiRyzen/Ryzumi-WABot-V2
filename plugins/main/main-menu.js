@@ -1,33 +1,8 @@
 import moment from 'moment-timezone';
-import axios from 'axios';
-import fs from 'fs';
-import path from 'path';
 import config from '../../config.js';
 import { sendListMessage } from '../../libs/baileys-utils.js';
 
-let cachedBanner = null;
-let cachedBannerSource = null;
-
-async function getMenuBanner() {
-    const source = config.RYZUMI_BANNER;
-    if (!source) return null;
-    if (cachedBanner && cachedBannerSource === source) return cachedBanner;
-
-    try {
-        if (source.startsWith('http://') || source.startsWith('https://')) {
-            const res = await axios.get(source, { responseType: 'arraybuffer' });
-            cachedBanner = Buffer.from(res.data);
-        } else {
-            const filePath = path.resolve(process.cwd(), source);
-            cachedBanner = await fs.promises.readFile(filePath);
-        }
-        cachedBannerSource = source;
-        return cachedBanner;
-    } catch (e) {
-        console.error('Failed to load menu banner:', e?.message || e);
-        return null;
-    }
-}
+const MAX_LIST_ROWS = 10;
 
 function capitalize(str) {
     return str ? str.charAt(0).toUpperCase() + str.slice(1) : '';
@@ -47,6 +22,72 @@ function buildCategoryRows(categories, excludeCategory = null) {
         });
 }
 
+function buildPaginatedCategorySections(categories, {
+    excludeCategory = null,
+    page = 1,
+    topSectionTitle = 'Menu Cepat',
+    topRows = [],
+    categorySectionTitle = 'Kategori Menu',
+    pageCmdPrefix = '.menu page'
+} = {}) {
+    const allCatRows = buildCategoryRows(categories, excludeCategory);
+    const currentPage = Math.max(1, Number(page) || 1);
+
+    const buildPage = (pageNum) => {
+        const activeTop = pageNum === 1 ? topRows : [];
+        const hasPrev = pageNum > 1;
+        const baseReserved = activeTop.length + (hasPrev ? 1 : 0);
+
+        let start = 0;
+        for (let p = 1; p < pageNum; p++) {
+            const pTop = p === 1 ? topRows.length : 0;
+            const pPrev = p > 1 ? 1 : 0;
+            const pSpaceWithNext = MAX_LIST_ROWS - pTop - pPrev - 1;
+            start += Math.max(1, pSpaceWithNext);
+        }
+
+        const remaining = allCatRows.length - start;
+        const maxWithoutNext = MAX_LIST_ROWS - baseReserved;
+        const needsNext = remaining > maxWithoutNext;
+        const take = Math.max(0, needsNext ? maxWithoutNext - 1 : remaining);
+        const pageCatRows = allCatRows.slice(start, start + take);
+
+        const sections = [];
+        if (activeTop.length) {
+            sections.push({ title: topSectionTitle, rows: activeTop });
+        }
+        if (pageCatRows.length) {
+            sections.push({ title: categorySectionTitle, rows: pageCatRows });
+        }
+
+        const navRows = [];
+        if (hasPrev) {
+            const prevId = pageNum === 2 && pageCmdPrefix === '.menu page'
+                ? '.menu'
+                : `${pageCmdPrefix} ${pageNum - 1}`;
+            navRows.push({
+                id: prevId,
+                title: 'Halaman Sebelumnya',
+                description: `Kembali ke halaman ${pageNum - 1}`
+            });
+        }
+        if (needsNext) {
+            navRows.push({
+                id: `${pageCmdPrefix} ${pageNum + 1}`,
+                title: 'Halaman Berikutnya',
+                description: `Lihat kategori lainnya (hal. ${pageNum + 1})`
+            });
+        }
+        if (navRows.length) {
+            sections.push({ title: 'Halaman', rows: navRows });
+        }
+
+        return sections;
+    };
+
+    return buildPage(currentPage);
+}
+
 export default {
     command: ['menu', 'help'],
     category: 'main',
@@ -58,7 +99,10 @@ export default {
         const limit = user.isOwner || (group && !group.is_limited) ? 'Unlimited ✨' : user.limit;
         const time = moment.tz('Asia/Jakarta').format('HH:mm:ss');
         const date = moment.tz('Asia/Jakarta').format('DD MMMM YYYY');
-        const arg = msgData.args[0]?.toLowerCase();
+
+        const rawArg0 = msgData.args[0]?.toLowerCase();
+        const rawArg1 = msgData.args[1]?.toLowerCase();
+        const rawArg2 = msgData.args[2]?.toLowerCase();
 
         const hour = moment.tz('Asia/Jakarta').hour();
         let greeting = 'Konbanwa';
@@ -100,22 +144,21 @@ export default {
         let buttonText = 'Buka Daftar Menu';
         let sections = [];
 
-        if (!arg) {
+        if (!rawArg0 || rawArg0 === 'page') {
+            const page = rawArg0 === 'page' ? (parseInt(rawArg1, 10) || 1) : 1;
             menuText += `Tekan tombol *${buttonText}* di bawah untuk memilih kategori menu yang kakak mau yaa~ (๑>ᴗ<๑)`;
-            sections = [
-                {
-                    title: 'Menu Cepat',
-                    rows: [
-                        { id: '.menu all', title: 'Semua Menu', description: `Tampilkan seluruh ${totalCommands} perintah bot` },
-                        { id: '.ping', title: 'Cek Ping', description: 'Cek kecepatan respons bot' }
-                    ]
-                },
-                {
-                    title: 'Kategori Menu',
-                    rows: buildCategoryRows(categories)
-                }
-            ];
-        } else if (arg === 'all') {
+            sections = buildPaginatedCategorySections(categories, {
+                page,
+                topSectionTitle: 'Menu Cepat',
+                topRows: [
+                    { id: '.menu all', title: 'Semua Menu', description: `Tampilkan seluruh ${totalCommands} perintah bot` },
+                    { id: '.ping', title: 'Cek Ping', description: 'Cek kecepatan respons bot' }
+                ],
+                categorySectionTitle: 'Kategori Menu',
+                pageCmdPrefix: '.menu page'
+            });
+        } else if (rawArg0 === 'all') {
+            const page = rawArg1 === 'page' ? (parseInt(rawArg2, 10) || 1) : (parseInt(rawArg1, 10) || 1);
             for (const [cat, items] of Object.entries(categories).sort()) {
                 menuText += `୨୧ [ *${capitalize(cat)}* ] ୨୧\n`;
                 const uniqueCmds = [...new Set(items.map(i => i.cmd))];
@@ -126,82 +169,47 @@ export default {
             }
             menuText += `*Note:* Gunakan bot dengan bijak yaa kak~ (๑>ᴗ<๑)`;
             buttonText = 'Pilih Kategori';
-            sections = [
-                {
-                    title: 'Navigasi',
-                    rows: [
-                        { id: '.menu', title: 'Menu Utama', description: 'Kembali ke tampilan ringkas menu' }
-                    ]
-                },
-                {
-                    title: 'Filter Per Kategori',
-                    rows: buildCategoryRows(categories)
-                }
-            ];
-        } else if (categories[arg]) {
-            const catName = capitalize(arg);
+            sections = buildPaginatedCategorySections(categories, {
+                page,
+                topSectionTitle: 'Navigasi',
+                topRows: [
+                    { id: '.menu', title: 'Menu Utama', description: 'Kembali ke tampilan ringkas menu' }
+                ],
+                categorySectionTitle: 'Filter Per Kategori',
+                pageCmdPrefix: '.menu all'
+            });
+        } else if (categories[rawArg0]) {
+            const page = rawArg1 === 'page' ? (parseInt(rawArg2, 10) || 1) : 1;
+            const catName = capitalize(rawArg0);
             menuText += `୨୧ [ *${catName}* ] ୨୧\n`;
             const seen = new Set();
-            for (const item of categories[arg]) {
+            for (const item of categories[rawArg0]) {
                 if (seen.has(item.cmd)) continue;
                 seen.add(item.cmd);
                 menuText += `  🌸 .${item.cmd}\n`;
             }
             menuText += `\n*Note:* Pilih kategori lain lewat tombol di bawah yaa kak~ (๑>ᴗ<๑)`;
             buttonText = 'Ganti Kategori';
-            sections = [
-                {
-                    title: 'Navigasi',
-                    rows: [
-                        { id: '.menu', title: 'Menu Utama', description: 'Kembali ke daftar utama' },
-                        { id: '.menu all', title: 'Semua Menu', description: `Tampilkan seluruh ${totalCommands} perintah` }
-                    ]
-                },
-                {
-                    title: 'Kategori Lainnya',
-                    rows: buildCategoryRows(categories, arg)
-                }
-            ];
+            sections = buildPaginatedCategorySections(categories, {
+                excludeCategory: rawArg0,
+                page,
+                topSectionTitle: 'Navigasi',
+                topRows: [
+                    { id: '.menu', title: 'Menu Utama', description: 'Kembali ke daftar utama' },
+                    { id: '.menu all', title: 'Semua Menu', description: `Tampilkan seluruh ${totalCommands} perintah` }
+                ],
+                categorySectionTitle: 'Kategori Lainnya',
+                pageCmdPrefix: `.menu ${rawArg0} page`
+            });
         } else {
-            menuText += `Aduuh! Kategori *${arg}* nggak Ryzumi temukan kak.. (｡T ω T｡)\n\nPilih kategori yang tersedia lewat tombol di bawah yaa~`;
+            menuText += `Aduuh! Kategori *${rawArg0}* nggak Ryzumi temukan kak.. (｡T ω T｡)\n\nPilih kategori yang tersedia lewat tombol di bawah yaa~`;
             buttonText = 'Pilih Kategori';
-            sections = [
-                {
-                    title: 'Kategori Tersedia',
-                    rows: buildCategoryRows(categories)
-                }
-            ];
+            sections = buildPaginatedCategorySections(categories, {
+                page: 1,
+                categorySectionTitle: 'Kategori Tersedia',
+                pageCmdPrefix: '.menu page'
+            });
         }
-
-        const fkon = {
-            key: {
-                fromMe: false,
-                participant: `${jid}@s.whatsapp.net`,
-                remoteJid: msgData.remoteJid
-            },
-            message: {
-                contactMessage: {
-                    displayName: name,
-                    vcard: `BEGIN:VCARD\nVERSION:3.0\nN:;${name};;;\nFN:${name}\nitem1.TEL;waid=${jid}:${jid}\nitem1.X-ABLabel:Ponsel\nEND:VCARD`,
-                    verified: true
-                }
-            }
-        };
-
-        const imageBuffer = await getMenuBanner();
-        const contextInfo = {
-            mentionedJid: [msgData.senderJid],
-            ...(imageBuffer ? {
-                externalAdReply: {
-                    title: config.BOT_NAME || 'Ryzumi Starlette',
-                    body: 'Haloo, Apa Kabar Kak? 🌸✨',
-                    thumbnail: imageBuffer,
-                    sourceUrl: config.SOC_GITHUB || '',
-                    mediaType: 1,
-                    renderLargerThumbnail: true
-                }
-            } : {})
-        };
 
         const footerText = config.SOC_GITHUB
             ? `${config.BOT_NAME || 'Ryzumi Bot'} • ${config.SOC_GITHUB}`
@@ -216,9 +224,9 @@ export default {
                 footer: footerText,
                 buttonText,
                 sections,
-                contextInfo
+                mentions: [msgData.senderJid]
             },
-            { quoted: fkon }
+            { quoted: m }
         );
     }
 };
