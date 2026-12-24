@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { getCallManager, playAudioInCall, CallStatus, entersState } from '../../libs/voip.js';
+import { sendCtaButtons } from '../../libs/baileys-utils.js';
 
 const tmpDir = path.join(process.cwd(), 'tmp');
 if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
@@ -49,7 +50,7 @@ export default {
                 `• \`${prefix}voip play [callId]\` — Putar audio/VN (reply audio) ke panggilan aktif\n` +
                 `• \`${prefix}voip mute [on|off] [callId]\` — Mute/unmute bot di panggilan\n` +
                 `• \`${prefix}voip hangup [callId|all]\` — Akhiri panggilan\n\n` +
-                `_Powered by baileys-voip v0.1.2~_ (˶˃ ᵕ ˂˶)`
+                `_Powered by baileys-voip v0.1.3~_ (˶˃ ᵕ ˂˶)`
             );
         }
 
@@ -74,11 +75,18 @@ export default {
             if (action === 'link') {
                 const media = subArgs[0]?.toLowerCase() === 'video' ? 'video' : 'audio';
                 const link = await calls.createCallLink(media);
-                return msgData.reply(
+                const linkText =
                     `Horeee! Call Link (${media}) berhasil dibuat kak~ (˶˃ ᵕ ˂˶)\n\n` +
                     `• *URL:* ${link.url}\n` +
-                    `• *Token:* \`${link.token}\``
-                );
+                    `• *Token:* \`${link.token}\``;
+                return sendCtaButtons(sock, remoteJid, {
+                    body: linkText,
+                    footer: msgData.config?.BOT_NAME || 'Ryzumi Bot',
+                    buttons: [
+                        { type: 'cta_copy', text: 'Salin Call Link', code: link.url },
+                        { type: 'cta_url', text: 'Buka Call Link', url: link.url }
+                    ]
+                }, { quoted: m });
             }
 
             if (action === 'preview') {

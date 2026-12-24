@@ -1,4 +1,15 @@
 import Setting from '../../databases/orm/Setting.js';
+import { sendListMessage } from '../../libs/baileys-utils.js';
+
+const featureDescriptions = {
+    welcome: 'Sambutan otomatis member masuk/keluar grup',
+    limit: 'Penggunaan limit harian di grup',
+    public: 'Akses bot untuk publik (Owner only)',
+    register: 'Wajib daftar sebelum memakai bot (Owner only)',
+    gconly: 'Bot hanya merespon di dalam grup (Owner only)',
+    ai: 'Mode Auto AI untuk chat ini',
+    anticall: 'Blokir otomatis penelepon ke bot (Owner only)'
+};
 
 export default {
     command: ['enable', 'disable', 'on', 'off'],
@@ -13,7 +24,18 @@ export default {
         if (!feature || !availableFeatures.includes(feature)) {
             let text = `Uwaaa! Kakak mau setting apa? (๑>ᴗ<๑)\n\nPenggunaan: \`.${action} <fitur>\`\n\n*Daftar fitur:* \n`;
             availableFeatures.forEach(f => text += `• ${f}\n`);
-            return sock.sendMessage(msgData.remoteJid, { text: text.trim() }, { quoted: m });
+            const rows = availableFeatures.map(f => ({
+                id: `.${action} ${f}`,
+                title: f.toUpperCase(),
+                description: featureDescriptions[f] || `Atur fitur ${f}`
+            }));
+            return sendListMessage(sock, msgData.remoteJid, {
+                title: `Pengaturan Fitur (${action.toUpperCase()})`,
+                body: text.trim(),
+                footer: msgData.config?.BOT_NAME || 'Ryzumi Bot',
+                buttonText: 'Pilih Fitur',
+                sections: [{ title: 'Daftar Fitur', rows }]
+            }, { quoted: m });
         }
 
         // Fitur Auto AI

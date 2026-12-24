@@ -1,5 +1,6 @@
 import {
     createCallManager,
+    createUdpDialer,
     createAudioPlayer,
     createAudioResource,
     createVideoPlayer,
@@ -17,10 +18,11 @@ const callPlayers = new WeakMap();
  * Automatically cleans up on socket close to prevent listener leaks on reconnect.
  * @param {import('baileys').WASocket} sock
  */
-export const attachVoip = (sock) => {
+export const attachVoip = (sock, options = {}) => {
     if (!sock || sock[VOIP_ATTACHED]) return sock?.voip || null;
 
-    const manager = createCallManager(sock);
+    const useUdpDialer = options.useUdpDialer ?? (process.env.VOIP_USE_UDP_DIALER === 'true');
+    const manager = createCallManager(sock, useUdpDialer ? { dialRelay: createUdpDialer() } : undefined);
 
     manager.on('error', (err) => {
         console.error('[VoIP] Engine error:', err?.message || err);
@@ -83,6 +85,7 @@ export const playAudioInCall = (call, source) => {
 export {
     CallStatus,
     entersState,
+    createUdpDialer,
     createAudioPlayer,
     createAudioResource,
     createVideoPlayer,

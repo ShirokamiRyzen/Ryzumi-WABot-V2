@@ -1,4 +1,5 @@
 import config from '../config.js';
+import { sendReplyButtons } from '../libs/baileys-utils.js';
 
 export const validatePlugin = async (sock, m, msgData, user, group, plugin, setting) => {
     // Jika is_register dimatikan secara global, abaikan plugin register/unregister
@@ -19,7 +20,11 @@ export const validatePlugin = async (sock, m, msgData, user, group, plugin, sett
     // Logic is_register: Jika true, terapkan aturan register. Jika false, bebas akses & limit.
     if (setting.is_register) {
         if (plugin.isRegistered && !user.is_registered && !user.isOwner) {
-            await sock.sendMessage(msgData.remoteJid, { text: config.RYZUMI_MSG_REGISTER }, { quoted: m });
+            await sendReplyButtons(sock, msgData.remoteJid, {
+                body: config.RYZUMI_MSG_REGISTER,
+                footer: config.BOT_NAME || 'Ryzumi Bot',
+                buttons: [{ id: '.daftar', text: 'Daftar Sekarang ✨' }]
+            }, { quoted: m });
             return false;
         }
 

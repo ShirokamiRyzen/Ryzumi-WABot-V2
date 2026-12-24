@@ -237,3 +237,116 @@ export const fetchQuotedStickerAudio = async (sock, m, msgData, timeoutMs = 7500
         }).catch(() => finish(null));
     });
 };
+
+const sendWithTextFallback = async (sock, jid, message, fallbackBody, { mentions, contextInfo } = {}, options = {}, label = 'Interactive') => {
+    const extra = {};
+    if (mentions) extra.mentions = mentions;
+    if (contextInfo) extra.contextInfo = contextInfo;
+
+    try {
+        return await sock.sendMessage(jid, { ...message, ...extra }, options);
+    } catch (err) {
+        console.warn(`[${label}] Gagal mengirim pesan interaktif, fallback ke teks:`, err?.message || err);
+        return sock.sendMessage(jid, { text: fallbackBody || '', ...extra }, options);
+    }
+};
+
+/**
+ * Send quick-reply buttons (up to 10) using Baileys v7.3.0 `replyButtons`.
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ header?: object, body: string, footer?: string, buttons: Array<{ id: string, text: string }>, mentions?: string[], contextInfo?: object }} payload
+ * @param {object} [options]
+ */
+export const sendReplyButtons = async (sock, jid, payload, options = {}) => {
+    const { header, body = '', footer, buttons = [], mentions, contextInfo } = payload || {};
+    const mapped = buttons.slice(0, 10).map((btn) => ({
+        id: btn.id,
+        text: btn.text
+    }));
+
+    const replyButtons = { body, buttons: mapped };
+    if (header) replyButtons.header = header;
+    if (footer) replyButtons.footer = footer;
+
+    return sendWithTextFallback(sock, jid, { replyButtons }, body, { mentions, contextInfo }, options, 'ReplyButtons');
+};
+
+/**
+ * Send CTA buttons (`cta_copy`, `cta_url`, `cta_call`) using Baileys v7.3.0 `interactive.nativeFlow`.
+ * In 1:1 chats Baileys automatically applies per-device hybrid patching for `cta_copy`.
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ header?: object, body: string, footer?: string, buttons?: Array<object>, limitedTimeOffer?: object, copyButtonFormat?: 'auto'|'offer'|'wrapped'|'interactive', mentions?: string[], contextInfo?: object }} payload
+ * @param {object} [options]
+ */
+export const sendCtaButtons = async (sock, jid, payload, options = {}) => {
+    const { header, body = '', footer, buttons = [], limitedTimeOffer, copyButtonFormat, mentions, contextInfo } = payload || {};
+    const nativeFlow = {
+        buttons: buttons.slice(0, 3)
+    };
+    if (limitedTimeOffer) nativeFlow.limitedTimeOffer = limitedTimeOffer;
+    if (copyButtonFormat) nativeFlow.copyButtonFormat = copyButtonFormat;
+
+    const interactive = { body, nativeFlow };
+    if (header) interactive.header = header;
+    if (footer) interactive.footer = footer;
+
+    return sendWithTextFallback(sock, jid, { interactive }, body, { mentions, contextInfo }, options, 'CtaButtons');
+};
+
+/**
+ * Send a Baileys v7.3.0 Offer button card (`limitedTimeOffer`) with optional CTA/quick-reply buttons below it.
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ header?: object, body: string, footer?: string, offer: { text: string, copyCode?: string, url?: string, expirationTime?: number|Date }, buttons?: Array<object>, copyButtonFormat?: 'auto'|'offer'|'wrapped'|'interactive', mentions?: string[], contextInfo?: object }} payload
+ * @param {object} [options]
+ */
+export const sendOfferButton = async (sock, jid, payload, options = {}) => {
+    const { header, body = '', footer, offer, buttons = [], copyButtonFormat, mentions, contextInfo } = payload || {};
+    const nativeFlow = {
+        limitedTimeOffer: offer
+    };
+    if (buttons.length) nativeFlow.buttons = buttons.slice(0, 3);
+    if (copyButtonFormat) nativeFlow.copyButtonFormat = copyButtonFormat;
+
+    const interactive = { body, nativeFlow };
+    if (header) interactive.header = header;
+    if (footer) interactive.footer = footer;
+
+    return sendWithTextFallback(sock, jid, { interactive }, body, { mentions, contextInfo }, options, 'OfferButton');
+};
+
+/**
+ * Send a WhatsApp single-select list message using Baileys v7.3.0 `list`.
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ title?: string, body: string, footer?: string, buttonText: string, sections: Array<object>, mentions?: string[], contextInfo?: object }} payload
+ * @param {object} [options]
+ */
+export const sendListMessage = async (sock, jid, payload, options = {}) => {
+    const { title, body = '', footer, buttonText, sections = [], mentions, contextInfo } = payload || {};
+    const list = { body, buttonText, sections };
+    if (title) list.title = title;
+    if (footer) list.footer = footer;
+
+    return sendWithTextFallback(sock, jid, { list }, body, { mentions, contextInfo }, options, 'ListMessage');
+};
+
+/**
+ * Send a WhatsApp carousel message using Baileys v7.3.0 `interactive.carousel`.
+ * @param {import('baileys').WASocket} sock
+ * @param {string} jid Target JID
+ * @param {{ body: string, footer?: string, cards: Array<object>, mentions?: string[], contextInfo?: object }} payload
+ * @param {object} [options]
+ */
+export const sendCarouselMessage = async (sock, jid, payload, options = {}) => {
+    const { body = '', footer, cards = [], mentions, contextInfo } = payload || {};
+    const interactive = {
+        body,
+        carousel: { cards }
+    };
+    if (footer) interactive.footer = footer;
+
+    return sendWithTextFallback(sock, jid, { interactive }, body, { mentions, contextInfo }, options, 'CarouselMessage');
+};

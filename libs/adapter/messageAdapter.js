@@ -1,5 +1,6 @@
 import {
     downloadContentFromMessage,
+    getInteractiveResponse,
     toBuffer,
     isJidGroup,
     isLidUser,
@@ -8,7 +9,15 @@ import {
 } from 'baileys';
 import { resolveLidToJid } from '../lid-resolver.js';
 import { unwrapMessage, getMessageType, getMessageContent } from './messageUnwrapper.js';
-import { getPP, sendAlbumMessage } from '../baileys-utils.js';
+import {
+    getPP,
+    sendAlbumMessage,
+    sendReplyButtons,
+    sendCtaButtons,
+    sendOfferButton,
+    sendListMessage,
+    sendCarouselMessage
+} from '../baileys-utils.js';
 import { getCachedMessage } from '../messageCache.js';
 import config from '../../config.js';
 import User from '../../databases/orm/User.js';
@@ -39,7 +48,9 @@ export const extractMessageData = (m, sock) => {
 
     const msg = unwrapMessage(m.message);
     const messageType = getMessageType(msg);
-    const messageContent = getMessageContent(msg, messageType).trim();
+    const interactiveResponse = getInteractiveResponse(m);
+    const rawContent = getMessageContent(msg, messageType).trim();
+    const messageContent = rawContent || (interactiveResponse?.id || interactiveResponse?.text || '').trim();
 
     const prefixes = ['.', '!', '/', '#'];
     let commandName = '';
@@ -120,6 +131,7 @@ export const extractMessageData = (m, sock) => {
         mentions: contextInfo.mentionedJid || [],
         msg,
         contextInfo,
+        interactiveResponse,
 
         // Modular Access
         config,
@@ -177,6 +189,11 @@ export const extractMessageData = (m, sock) => {
         reply: async (text) => sock.sendMessage(remoteJid, { text }, { quoted: m }),
         react: async (emoji) => sock.sendMessage(remoteJid, { react: { text: emoji, key: m.key } }),
         getPP: async (jid, type = 'image') => getPP(sock, jid, type),
-        sendAlbum: async (medias, options = {}) => sendAlbumMessage(sock, remoteJid, medias, { quoted: m, ...options })
+        sendAlbum: async (medias, options = {}) => sendAlbumMessage(sock, remoteJid, medias, { quoted: m, ...options }),
+        sendButtons: (payload, options = {}) => sendReplyButtons(sock, remoteJid, payload, { quoted: m, ...options }),
+        sendCta: (payload, options = {}) => sendCtaButtons(sock, remoteJid, payload, { quoted: m, ...options }),
+        sendOffer: (payload, options = {}) => sendOfferButton(sock, remoteJid, payload, { quoted: m, ...options }),
+        sendList: (payload, options = {}) => sendListMessage(sock, remoteJid, payload, { quoted: m, ...options }),
+        sendCarousel: (payload, options = {}) => sendCarouselMessage(sock, remoteJid, payload, { quoted: m, ...options })
     };
 };
